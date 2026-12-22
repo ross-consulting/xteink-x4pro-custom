@@ -1,3 +1,5 @@
+> **Unofficial XTEink X4 Pro Fork:** This repository is a custom fork of [crosspoint-reader/crosspoint-reader](https://github.com/crosspoint-reader/crosspoint-reader) (based on `develop` @ `36db317`, using [Free-Ink/freeink-sdk](https://github.com/Free-Ink/freeink-sdk)) adding on-device Reading Stats, integrated Library Series browsing (`CLIX` v3), and a toggleable all-books Library & Series Cover View. See [CUSTOM_FIRMWARE.md](CUSTOM_FIRMWARE.md) for full details, build instructions, and source/license attribution.
+
 # CrossPoint Reader
 
 [![Fund contributors](https://img.shields.io/badge/%F0%9F%91%91_Fund_contributors-royalty.dev-BB953A?style=for-the-badge&labelColor=1a1a1a)](https://app.royalty.dev/crosspoint-reader/crosspoint-reader)

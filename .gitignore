@@ -36,3 +36,7 @@ lib/EpdFont/scripts/output/
 sdkconfig.sticky
 sdkconfig.x4pro
 flake.*
+
+# Packaged firmware binaries (checksums/metadata stay tracked)
+artifacts/*.bin
+
