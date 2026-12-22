@@ -22,6 +22,7 @@ class ReaderActivity : public Activity {
   ReaderSession readerSession;
   std::atomic<bool> pageRendered{false};
   bool bookRemembered = false;
+  std::atomic<uint32_t> pagesRead{0};  // Count successful non-skip forward turns
   void markPageRendered() { pageRendered.store(true, std::memory_order_release); }
   void rememberBookOnceRendered();
 
@@ -34,6 +35,8 @@ class ReaderActivity : public Activity {
   virtual bool handleLoadFailure() { return false; }
   virtual std::string getBookTitle() const = 0;
   virtual std::string getBookAuthor() const { return ""; }
+  virtual std::string getBookSeries() const { return ""; }
+  virtual float getBookSeriesIndex() const { return 0.0f; }
   virtual std::string getBookThumbBmpPath() const { return ""; }
   // Whole-book progress for the reader.exit plugin event, reusing the
   // per-reader ScreenshotInfo implementations.

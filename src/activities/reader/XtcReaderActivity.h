@@ -28,6 +28,8 @@ class XtcReaderActivity final : public ReaderActivity {
   bool loadBook() override;
   std::string getBookTitle() const override { return xtc ? xtc->getTitle() : ""; }
   std::string getBookAuthor() const override { return xtc ? xtc->getAuthor() : ""; }
+  std::string getBookSeries() const override { return ""; }
+  float getBookSeriesIndex() const override { return 0.0f; }
   std::string getBookThumbBmpPath() const override { return xtc ? xtc->getThumbBmpPath() : ""; }
   bool handleFormatInput() override;
   void renderBook() override;

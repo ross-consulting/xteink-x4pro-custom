@@ -25,6 +25,7 @@ enum class SettingAction {
   Bluetooth,
   ClearCache,
   RefreshLibrary,
+  BrowseSeries,
   CheckForUpdates,
   SdFirmwareUpdate,
   Language,
@@ -41,6 +42,7 @@ enum class SettingAction {
   ControlsSide,
   ControlsTouch,
   About,
+  ReadingStats,
 #if FREEINK_DEVICE_EEGO_A4
   CalibrateDisplay,
 #endif

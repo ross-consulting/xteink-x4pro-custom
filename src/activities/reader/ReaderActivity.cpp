@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cstdio>
 
+#include "BookStatsStore.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "EpubReaderActivity.h"
@@ -54,6 +55,7 @@ void ReaderActivity::disableFastInitialRefresh() { pagesUntilFullRefresh = 0; }
 void ReaderActivity::notePageTurn(const bool forward, const bool succeeded) {
   RenderLock lock(*this);
   readerSession.noteTurn(forward, succeeded);
+  if (forward && succeeded) pagesRead.fetch_add(1, std::memory_order_relaxed);
 }
 
 void ReaderActivity::onEnter() {
@@ -137,6 +139,20 @@ void ReaderActivity::onExit() {
 void ReaderActivity::prepareForSleep() { flushReaderSession(); }
 
 void ReaderActivity::flushReaderSession() {
+  // Stats tracking: capture pages and duration before reset or early return
+  const auto pages = pagesRead.exchange(0, std::memory_order_relaxed);
+  const auto seconds = readerSession.durationSeconds();
+  const bool completed = isAtEndOfBook();
+  if (pages || seconds || completed) {
+    if (BOOK_STATS.findBook(bookPath)) {
+      if (pages || seconds) BOOK_STATS.updateStat(bookPath, pages, seconds);
+    } else {
+      BOOK_STATS.addStat(bookPath, getBookTitle(), getBookAuthor(), "", std::nullopt, pages, seconds,
+                         readerSession.startTime());
+    }
+    if (completed && !BOOK_STATS.isCompleted(bookPath)) BOOK_STATS.markCompleted(bookPath);
+  }
+
   if (!readerSession.isEmitWorthy()) {
     readerSession.reset();
     return;
