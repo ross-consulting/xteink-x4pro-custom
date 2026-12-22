@@ -267,24 +267,37 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   const int srcWidth = jpeg->getWidth();
   const int srcHeight = jpeg->getHeight();
   const bool progressiveDecode = (jpeg->getJPEGType() == JPEG_MODE_PROGRESSIVE);
-  // JPEGDEC forces progressive streams to JPEG_SCALE_EIGHTH in DecodeJPEG,
-  // so callback coordinates and MCU buffering must use the reduced decode grid.
-  const int decodedSrcWidth = progressiveDecode ? ((srcWidth + 7) >> 3) : srcWidth;
-  const int decodedSrcHeight = progressiveDecode ? ((srcHeight + 7) >> 3) : srcHeight;
 
-  LOG_DBG("JPG", "JPEG dimensions: %dx%d", srcWidth, srcHeight);
-  if (progressiveDecode) {
-    LOG_DBG("JPG", "Progressive JPEG decode uses 1/8 source: %dx%d", decodedSrcWidth, decodedSrcHeight);
-  }
+  constexpr int MAX_DECODED_WIDTH = 2048;
+  constexpr int MAX_DECODED_HEIGHT = 3072;
+  constexpr int MAX_SOURCE_WIDTH = MAX_DECODED_WIDTH * 4;
+  constexpr int MAX_SOURCE_HEIGHT = MAX_DECODED_HEIGHT * 4;
 
-  constexpr int MAX_IMAGE_WIDTH = 2048;
-  constexpr int MAX_IMAGE_HEIGHT = 3072;
-
-  if (srcWidth <= 0 || srcHeight <= 0 || srcWidth > MAX_IMAGE_WIDTH || srcHeight > MAX_IMAGE_HEIGHT) {
-    LOG_DBG("JPG", "Image too large or invalid (%dx%d), max supported: %dx%d", srcWidth, srcHeight, MAX_IMAGE_WIDTH,
-            MAX_IMAGE_HEIGHT);
+  if (srcWidth <= 0 || srcHeight <= 0 || srcWidth > MAX_SOURCE_WIDTH || srcHeight > MAX_SOURCE_HEIGHT) {
+    LOG_DBG("JPG", "Image too large or invalid (%dx%d), max supported: %dx%d", srcWidth, srcHeight, MAX_SOURCE_WIDTH,
+            MAX_SOURCE_HEIGHT);
     return false;
   }
+
+  int decodeScaleFlag = 0;
+  int decodeDivisor = 1;
+  if (progressiveDecode) {
+    // JPEGDEC forces progressive streams to JPEG_SCALE_EIGHTH in DecodeJPEG,
+    // so callback coordinates and MCU buffering must use the reduced decode grid.
+    decodeDivisor = 8;
+  } else if (srcWidth > MAX_DECODED_WIDTH * 2 || srcHeight > MAX_DECODED_HEIGHT * 2) {
+    decodeScaleFlag = JPEG_SCALE_QUARTER;
+    decodeDivisor = 4;
+  } else if (srcWidth > MAX_DECODED_WIDTH || srcHeight > MAX_DECODED_HEIGHT) {
+    decodeScaleFlag = JPEG_SCALE_HALF;
+    decodeDivisor = 2;
+  }
+
+  const int decodedSrcWidth = (srcWidth + decodeDivisor - 1) / decodeDivisor;
+  const int decodedSrcHeight = (srcHeight + decodeDivisor - 1) / decodeDivisor;
+
+  LOG_DBG("JPG", "JPEG dimensions: %dx%d (decode 1/%d -> %dx%d)", srcWidth, srcHeight, decodeDivisor, decodedSrcWidth,
+          decodedSrcHeight);
 
   int outWidth;
   int outHeight;
@@ -346,7 +359,7 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
   jpeg->setUserPointer(&ctx);
 
-  rc = jpeg->decode(0, 0, 0);
+  rc = jpeg->decode(0, 0, decodeScaleFlag);
 
   if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
     finishSmoothUpscale(&ctx);

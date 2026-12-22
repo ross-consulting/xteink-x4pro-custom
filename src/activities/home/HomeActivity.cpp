@@ -25,6 +25,7 @@
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
+#include "util/BookThumb.h"
 #include "fontIds.h"
 #include "util/BookProgress.h"
 
@@ -142,55 +143,24 @@ void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoad
     book.coverBmpPath.clear();
     return;
   }
-  if (!book.coverBmpPath.empty() && Storage.exists(UITheme::getCoverThumbPath(book.coverBmpPath, height).c_str()))
-    return;
+  if (!book.coverBmpPath.empty() && bookthumb::isReady(book.coverBmpPath, height)) return;
 
-  const auto showLoadingOnce = [&] {
-    if (showingLoading) return;
+  const std::string pattern = book.coverBmpPath.empty() ? bookthumb::pathPattern(book.path) : book.coverBmpPath;
+  if (pattern.empty()) {
+    gridCoverFailures.push_back(book.path);
+    book.coverBmpPath.clear();
+    return;
+  }
+  book.coverBmpPath = pattern;
+  if (bookthumb::isReady(pattern, height)) return;
+
+  if (!showingLoading) {
     showingLoading = true;
     popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
     GUI.fillPopupProgress(renderer, popupRect, 0);
-  };
-
-  // Only one parser lives at a time; EPUB/XTC objects exceed the stack budget.
-  if (FsHelpers::hasReflowableBookExtension(book.path)) {
-    auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
-    if (!epub) {
-      LOG_ERR("HOME", "OOM: cover EPUB");
-      return;
-    }
-    book.coverBmpPath = epub->getThumbBmpPath();
-    const auto thumbPath = epub->getThumbBmpPath(height);
-    if (Storage.exists(thumbPath.c_str())) return;
-
-    const bool isTextBook = Txt::isTxtOrMd(book.path);
-    const auto companionCover = isTextBook ? Txt::findCompanionCoverImage(book.path) : std::string();
-    if (isTextBook && companionCover.empty()) {
-      gridCoverFailures.push_back(book.path);
-      book.coverBmpPath.clear();
-      return;
-    }
-
-    showLoadingOnce();
-    if (isTextBook) {
-      epub->setupCacheDir();
-      if (Txt::convertCoverImageToBmp(companionCover, thumbPath, height)) return;
-    } else if (epub->generateThumbBmpFromSource(height)) {
-      return;
-    }
-  } else if (FsHelpers::hasXtcExtension(book.path)) {
-    auto xtc = makeUniqueNoThrow<Xtc>(book.path, "/.crosspoint");
-    if (!xtc) {
-      LOG_ERR("HOME", "OOM: cover XTC");
-      return;
-    }
-    book.coverBmpPath = xtc->getThumbBmpPath();
-    if (Storage.exists(xtc->getThumbBmpPath(height).c_str())) return;
-    if (xtc->load()) {
-      showLoadingOnce();
-      if (xtc->generateThumbBmp(height)) return;
-    }
   }
+  if (bookthumb::generate(book.path, height) == bookthumb::Result::Ready) return;
+
   gridCoverFailures.push_back(book.path);
   book.coverBmpPath.clear();
 }

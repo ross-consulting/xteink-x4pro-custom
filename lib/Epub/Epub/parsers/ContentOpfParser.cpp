@@ -34,6 +34,38 @@ bool startsWithImageMediaType(const std::string& mediaType) {
   return true;
 }
 
+bool isSupportedCoverImage(const std::string& mediaType, const std::string& href) {
+  if (!startsWithImageMediaType(mediaType)) return false;
+  std::string mt = mediaType;
+  for (char& c : mt) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (mt == "image/jpeg" || mt == "image/jpg" || mt == "image/png" || mt == "image/gif") return true;
+  std::string h = href;
+  for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  auto endsWith = [&h](const char* s) {
+    const size_t n = strlen(s);
+    return h.size() >= n && h.compare(h.size() - n, n, s) == 0;
+  };
+  return endsWith(".jpg") || endsWith(".jpeg") || endsWith(".png") || endsWith(".gif");
+}
+
+bool isXhtmlMediaType(const std::string& mediaType) {
+  return mediaType == "application/xhtml+xml" || mediaType == "text/html";
+}
+
+bool hasWordToken(const std::string& properties, const char* token) {
+  if (properties.empty()) return false;
+  const size_t tokenLen = strlen(token);
+  size_t pos = properties.find(token);
+  while (pos != std::string::npos) {
+    const bool startOk = (pos == 0 || properties[pos - 1] == ' ' || properties[pos - 1] == '\t');
+    const size_t end = pos + tokenLen;
+    const bool endOk = (end == properties.size() || properties[end] == ' ' || properties[end] == '\t');
+    if (startOk && endOk) return true;
+    pos = properties.find(token, pos + 1);
+  }
+  return false;
+}
+
 bool isXmlWhitespace(const char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 
 // Metadata text comes straight from the (untrusted) OPF; unbounded growth on
@@ -313,11 +345,14 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
     std::string mediaType;
     std::string properties;
 
+    std::string rawHref;
+
     for (int i = 0; atts[i]; i += 2) {
       if (strcmp(atts[i], "id") == 0) {
         itemId = atts[i + 1];
       } else if (strcmp(atts[i], "href") == 0) {
-        href = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(self->baseContentPath + atts[i + 1]));
+        rawHref = atts[i + 1];
+        href = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(self->baseContentPath + rawHref));
       } else if (strcmp(atts[i], "media-type") == 0) {
         mediaType = atts[i + 1];
       } else if (strcmp(atts[i], "properties") == 0) {
@@ -339,14 +374,32 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
       serialization::writeString(self->tempItemStore, href);
     }
 
-    if (itemId == self->coverItemId) {
-      // Some EPUBs set meta name="cover" to an XHTML wrapper item.
-      // Only treat it as a cover image when the manifest media-type is image/*.
+    const bool matchesMetaCover =
+        !self->coverItemId.empty() &&
+        (itemId == self->coverItemId || rawHref == self->coverItemId || href == self->coverItemId ||
+         FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(self->baseContentPath + self->coverItemId)) == href);
+    if (matchesMetaCover) {
+      // Some EPUBs set meta name="cover" to an image href or an XHTML wrapper item.
       if (startsWithImageMediaType(mediaType)) {
         self->coverItemHref = href;
+      } else if (isXhtmlMediaType(mediaType) && self->coverPageHref.empty()) {
+        self->coverPageHref = href;
       } else {
         LOG_DBG("COF", "Ignoring meta cover item '%s' with non-image media type: %s", itemId.c_str(),
                 mediaType.c_str());
+      }
+    }
+
+    // Heuristic cover image candidate: first JPG/PNG/GIF item whose id or filename contains "cover" but not "back".
+    if (self->coverCandidateHref.empty() && isSupportedCoverImage(mediaType, href)) {
+      const std::string lowerId = lowerAscii(itemId);
+      const size_t slash = href.find_last_of('/');
+      const std::string lowerFile = lowerAscii(slash == std::string::npos ? href : href.substr(slash + 1));
+      const bool hasCover =
+          lowerId.find("cover") != std::string::npos || lowerFile.find("cover") != std::string::npos;
+      const bool hasBack = lowerId.find("back") != std::string::npos || lowerFile.find("back") != std::string::npos;
+      if (hasCover && !hasBack) {
+        self->coverCandidateHref = href;
       }
     }
 
@@ -363,21 +416,21 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
       self->cssFiles.push_back(href);
     }
 
+    const bool isNav = hasWordToken(properties, "nav");
     // EPUB 3: Check for nav document (properties contains "nav")
-    if (!properties.empty() && self->tocNavPath.empty()) {
-      // Properties is space-separated, check if "nav" is present as a word
-      if (properties == "nav" || properties.find("nav ") == 0 || properties.find(" nav") != std::string::npos) {
-        self->tocNavPath = href;
-        LOG_DBG("COF", "Found EPUB 3 nav document: %s", href.c_str());
-      }
+    if (isNav && self->tocNavPath.empty()) {
+      self->tocNavPath = href;
+      LOG_DBG("COF", "Found EPUB 3 nav document: %s", href.c_str());
+    }
+
+    // First non-nav XHTML item (last-resort cover scan fallback).
+    if (self->firstPageHref.empty() && isXhtmlMediaType(mediaType) && !isNav) {
+      self->firstPageHref = href;
     }
 
     // EPUB 3: Check for cover image (properties contains "cover-image")
-    if (!properties.empty() && self->coverItemHref.empty()) {
-      if (properties == "cover-image" || properties.find("cover-image ") == 0 ||
-          properties.find(" cover-image") != std::string::npos) {
-        self->coverItemHref = href;
-      }
+    if (self->coverItemHref.empty() && hasWordToken(properties, "cover-image") && startsWithImageMediaType(mediaType)) {
+      self->coverItemHref = href;
     }
     return;
   }

@@ -294,3 +294,66 @@ TEST(ContentOpfParserCover, ReadingParserStillOpensManifestCache) {
   EXPECT_EQ(Storage.writeOpens, 1);
   EXPECT_EQ(Storage.readOpens, 1);
 }
+
+TEST(ContentOpfParserCover, MetaCoverMatchesHrefWhenIdDiffers) {
+  const std::string xml = R"(<package><metadata><meta name="cover" content="images/front.jpg"/></metadata>
+    <manifest><item id="img1" href="images/front.jpg" media-type="image/jpeg"/></manifest></package>)";
+  ContentOpfParser parser("", "OEBPS/", xml.size(), nullptr);
+  parse(parser, xml);
+  EXPECT_EQ(parser.coverItemHref, "OEBPS/images/front.jpg");
+}
+
+TEST(ContentOpfParserCover, MetaCoverXhtmlSetsCoverPageHref) {
+  const std::string xml = R"(<package><metadata><meta name="cover" content="cover-page"/></metadata>
+    <manifest><item id="cover-page" href="text/cover.xhtml" media-type="application/xhtml+xml"/></manifest></package>)";
+  ContentOpfParser parser("", "OEBPS/", xml.size(), nullptr);
+  parse(parser, xml);
+  EXPECT_TRUE(parser.coverItemHref.empty());
+  EXPECT_EQ(parser.coverPageHref, "OEBPS/text/cover.xhtml");
+}
+
+TEST(ContentOpfParserCover, HeuristicCoverCandidateSkipsBackCover) {
+  const std::string xml = R"(<package><metadata></metadata>
+    <manifest>
+      <item id="back_cover" href="images/back_cover.jpg" media-type="image/jpeg"/>
+      <item id="img_cover" href="images/jacket.png" media-type="image/png"/>
+    </manifest></package>)";
+  ContentOpfParser parser("", "OEBPS/", xml.size(), nullptr);
+  parse(parser, xml);
+  EXPECT_TRUE(parser.coverItemHref.empty());
+  EXPECT_EQ(parser.coverCandidateHref, "OEBPS/images/jacket.png");
+}
+
+TEST(ContentOpfParserCover, FirstPageHrefSkipsNavDocument) {
+  const std::string xml = R"(<package xmlns:dc="urn:dc"><metadata>
+    <dc:title>Test Book</dc:title>
+    <dc:creator>Author</dc:creator>
+    <dc:language>en</dc:language>
+  </metadata>
+    <manifest>
+      <item id="toc" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+      <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+      <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+    </manifest>
+    <spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>)";
+  ContentOpfParser parser("", "OEBPS/", xml.size(), nullptr);
+  parse(parser, xml);
+  EXPECT_EQ(parser.tocNavPath, "OEBPS/nav.xhtml");
+  EXPECT_EQ(parser.firstPageHref, "OEBPS/ch1.xhtml");
+}
+
+TEST(ContentOpfParserCover, TrulyCoverlessBookLeavesCoverFieldsEmpty) {
+  const std::string xml = R"(<package><metadata></metadata>
+    <manifest>
+      <item id="style" href="style.css" media-type="text/css"/>
+      <item id="fig1" href="images/diagram.jpg" media-type="image/jpeg"/>
+      <item id="audio" href="music.mp3" media-type="audio/mpeg"/>
+    </manifest>
+    <spine></spine></package>)";
+  ContentOpfParser parser("", "OEBPS/", xml.size(), nullptr);
+  parse(parser, xml);
+  EXPECT_TRUE(parser.coverItemHref.empty());
+  EXPECT_TRUE(parser.coverPageHref.empty());
+  EXPECT_TRUE(parser.coverCandidateHref.empty());
+  EXPECT_TRUE(parser.guideCoverPageHref.empty());
+}

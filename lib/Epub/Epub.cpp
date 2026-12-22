@@ -161,51 +161,111 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
   }
 
   bookMetadata.coverItemHref = opfParser.coverItemHref;
-  if (noCoverPathFound) *noCoverPathFound = opfParser.coverItemHref.empty() && opfParser.guideCoverPageHref.empty();
 
-  // Guide-based cover fallback: if no cover found via metadata/properties,
-  // try extracting the image reference from the guide's cover page XHTML
-  if (bookMetadata.coverItemHref.empty() && !opfParser.guideCoverPageHref.empty()) {
-    LOG_DBG("EBP", "No cover from metadata, trying guide cover page: %s", opfParser.guideCoverPageHref.c_str());
-    size_t coverPageSize;
-    uint8_t* coverPageData = readItemContentsToBytes(opfParser.guideCoverPageHref, &coverPageSize, true);
-    if (coverPageData) {
-      const std::string coverPageHtml(reinterpret_cast<char*>(coverPageData), coverPageSize);
-      free(coverPageData);
+  bool scanIoFailed = false;
+  const auto scanXhtmlForCover = [&](const std::string& pageHref) -> std::string {
+    if (pageHref.empty()) return {};
+    size_t coverPageSize = 0;
+    uint8_t* coverPageData = sharedZip ? sharedZip->readFileToMemory(pageHref.c_str(), &coverPageSize, true)
+                                       : readItemContentsToBytes(pageHref, &coverPageSize, true);
+    if (!coverPageData) {
+      scanIoFailed = true;
+      return {};
+    }
+    const std::string_view html(reinterpret_cast<const char*>(coverPageData), coverPageSize);
 
-      // Determine base path of the cover page for resolving relative image references
-      std::string coverPageBase;
-      const auto lastSlash = opfParser.guideCoverPageHref.rfind('/');
-      if (lastSlash != std::string::npos) {
-        coverPageBase = opfParser.guideCoverPageHref.substr(0, lastSlash + 1);
+    std::string coverPageBase;
+    const auto lastSlash = pageHref.rfind('/');
+    if (lastSlash != std::string::npos) {
+      coverPageBase = pageHref.substr(0, lastSlash + 1);
+    }
+
+    auto ieq = [](const std::string_view a, const std::string_view b) {
+      if (a.size() != b.size()) return false;
+      for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i])))
+          return false;
       }
+      return true;
+    };
 
-      // Search for image references: xlink:href="..." (SVG) and src="..." (img)
-      std::string imageRef;
-      for (const char* pattern : {"xlink:href=\"", "src=\""}) {
-        auto pos = coverPageHtml.find(pattern);
-        while (pos != std::string::npos) {
-          pos += strlen(pattern);
-          const auto endPos = coverPageHtml.find('"', pos);
-          if (endPos != std::string::npos) {
-            const auto ref = std::string_view{coverPageHtml}.substr(pos, endPos - pos);
-            // Cover BMP generation supports JPG/PNG/GIF. Skip unsupported wrappers so a later
-            // supported raster image can still be selected.
-            if (FsHelpers::hasPngExtension(ref) || FsHelpers::hasJpgExtension(ref) || FsHelpers::hasGifExtension(ref)) {
-              imageRef = ref;
-              break;
-            }
-          }
-          pos = coverPageHtml.find(pattern, pos);
+    // Inspect only <img> / <image> tags (supports single/double quotes and optional whitespace around '=').
+    std::string found;
+    size_t pos = 0;
+    while (pos < html.size() && found.empty()) {
+      const size_t lt = html.find('<', pos);
+      if (lt == std::string_view::npos) break;
+      const size_t gt = html.find('>', lt + 1);
+      if (gt == std::string_view::npos) break;
+      pos = gt + 1;
+
+      size_t p = lt + 1;
+      while (p < gt && std::isspace(static_cast<unsigned char>(html[p]))) ++p;
+      const size_t nameStart = p;
+      while (p < gt && !std::isspace(static_cast<unsigned char>(html[p])) && html[p] != '/') ++p;
+      std::string_view tagName = html.substr(nameStart, p - nameStart);
+      const size_t colon = tagName.rfind(':');
+      if (colon != std::string_view::npos) tagName.remove_prefix(colon + 1);
+      if (!ieq(tagName, "img") && !ieq(tagName, "image")) continue;
+
+      while (p < gt) {
+        while (p < gt && (std::isspace(static_cast<unsigned char>(html[p])) || html[p] == '/')) ++p;
+        const size_t attrStart = p;
+        while (p < gt && !std::isspace(static_cast<unsigned char>(html[p])) && html[p] != '=' && html[p] != '/') ++p;
+        const std::string_view attrName = html.substr(attrStart, p - attrStart);
+        while (p < gt && std::isspace(static_cast<unsigned char>(html[p]))) ++p;
+        if (p >= gt || html[p] != '=') continue;
+        ++p;
+        while (p < gt && std::isspace(static_cast<unsigned char>(html[p]))) ++p;
+        if (p >= gt) break;
+        std::string_view val;
+        if (html[p] == '"' || html[p] == '\'') {
+          const char q = html[p++];
+          const size_t vStart = p;
+          const size_t vEnd = html.find(q, vStart);
+          if (vEnd == std::string_view::npos || vEnd > gt) break;
+          val = html.substr(vStart, vEnd - vStart);
+          p = vEnd + 1;
+        } else {
+          const size_t vStart = p;
+          while (p < gt && !std::isspace(static_cast<unsigned char>(html[p])) && html[p] != '/') ++p;
+          val = html.substr(vStart, p - vStart);
         }
-        if (!imageRef.empty()) break;
-      }
 
-      if (!imageRef.empty()) {
-        bookMetadata.coverItemHref = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(coverPageBase + imageRef));
-        LOG_DBG("EBP", "Found cover image from guide: %s", bookMetadata.coverItemHref.c_str());
+        if (ieq(attrName, "src") || ieq(attrName, "xlink:href") || ieq(attrName, "href")) {
+          if (FsHelpers::hasPngExtension(val) || FsHelpers::hasJpgExtension(val) || FsHelpers::hasGifExtension(val)) {
+            found = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(coverPageBase + std::string(val)));
+            break;
+          }
+        }
       }
     }
+
+    free(coverPageData);
+    return found;
+  };
+
+  // Fallback chain: declared image -> guide cover page -> meta cover XHTML page ->
+  // heuristic cover image item -> first image inside first non-nav XHTML page.
+  if (bookMetadata.coverItemHref.empty() && !opfParser.guideCoverPageHref.empty()) {
+    LOG_DBG("EBP", "No cover from metadata, trying guide cover page: %s", opfParser.guideCoverPageHref.c_str());
+    bookMetadata.coverItemHref = scanXhtmlForCover(opfParser.guideCoverPageHref);
+  }
+  if (bookMetadata.coverItemHref.empty() && !opfParser.coverPageHref.empty()) {
+    LOG_DBG("EBP", "Trying meta cover XHTML page: %s", opfParser.coverPageHref.c_str());
+    bookMetadata.coverItemHref = scanXhtmlForCover(opfParser.coverPageHref);
+  }
+  if (bookMetadata.coverItemHref.empty() && !opfParser.coverCandidateHref.empty()) {
+    LOG_DBG("EBP", "Using manifest cover candidate: %s", opfParser.coverCandidateHref.c_str());
+    bookMetadata.coverItemHref = opfParser.coverCandidateHref;
+  }
+  if (bookMetadata.coverItemHref.empty() && !opfParser.firstPageHref.empty()) {
+    LOG_DBG("EBP", "Trying first page image: %s", opfParser.firstPageHref.c_str());
+    bookMetadata.coverItemHref = scanXhtmlForCover(opfParser.firstPageHref);
+  }
+
+  if (noCoverPathFound) {
+    *noCoverPathFound = bookMetadata.coverItemHref.empty() && !scanIoFailed;
   }
 
   bookMetadata.textReferenceHref = opfParser.textReferenceHref;

@@ -3,13 +3,17 @@
 #include <LibraryIndexFile.h>
 #include <SeriesCatalog.h>
 
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "RecentBooksStore.h"
 #include "activities/UiTabListActivity.h"
+#include "components/HomeCoverCache.h"
 #include "components/OptionPopup.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
@@ -44,7 +48,9 @@ class LibraryListActivity final : public UiTabListActivity {
   void activateIndex(int index) override;
   void onRowLongPress(int index) override;
 #if FREEINK_CAP_TOUCH
-  bool canSwipeDelete(int index) const override { return !showingGroups() && index >= 0 && index < listCount(); }
+  bool canSwipeDelete(int index) const override {
+    return !showingGroups() && !coverViewActive() && index >= 0 && index < listCount();
+  }
   void swipeDelete(int index) override;
 #endif
   int tabCount() const override;
@@ -66,8 +72,8 @@ class LibraryListActivity final : public UiTabListActivity {
  private:
   // The screen's own actions, after the base's ACTION_ROW / ACTION_TAB.
   static constexpr freeink::ui::ActionId ACTION_SEARCH = ACTION_TAB_USER;
-  static constexpr freeink::ui::ActionId ACTION_REBUILD = ACTION_SEARCH + 1;
-  static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_REBUILD + 1;
+  static constexpr freeink::ui::ActionId ACTION_TOGGLE_VIEW = ACTION_SEARCH + 1;
+  static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_TOGGLE_VIEW + 1;
 
   // Walk the card and write a fresh index. Blocking, with a popup: at ~70 books
   // it is well under a second, and it only runs when the index is missing or the
@@ -107,8 +113,17 @@ class LibraryListActivity final : public UiTabListActivity {
   // Staged back-out shared by Button::Back and the header back arrow.
   void handleBackAction();
   static void searchActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
-  static void rebuildActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+  static void toggleViewActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
   static void backActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
+
+  // Cover grid view
+  bool coverViewActive() const;
+  void toggleCoverView();
+  void clearCoverSlots();
+  void buildGrid(UiScreen& screen);
+  bool paintGridCover(freeink::ui::DrawTarget& target, freeink::ui::Rect rect, size_t slotIndex);
+  bool resolveCoverEntry(int entry, std::string& path, std::string& label, std::string& pattern);
+  void generateNextPendingCover();
 
   // Data
   void applyFilter();
@@ -196,6 +211,23 @@ class LibraryListActivity final : public UiTabListActivity {
   int openSeries = -1;
   bool initialOpenSeries = false;
   freeink::ui::ListNav seriesListNav;
+
+  // Cover grid state (3x2 portrait / 5x1 landscape, max 6 visible cards).
+  static constexpr size_t MAX_GRID_SLOTS = 6;
+  struct CoverSlot {
+    enum class State : uint8_t { Empty, Pending, Ready, None };
+    std::string path;
+    std::string label;
+    std::string pattern;
+    State state = State::Empty;
+  };
+  HomeCoverCache coverCache;
+  std::array<CoverSlot, MAX_GRID_SLOTS> coverSlots{};
+  std::unordered_set<std::string> coverUnavailable;
+  int gridThumbHeight = 0;
+  int gridTopIndex = 0;
+  int gridPageItems = 6;
+  std::atomic<int> gridPageDelta{0};
 
   // Pinned overlay state: visible pins map to store entries and their RecentAsc
   // rows (0xFFFF when not indexed). Current-direction rows to skip are sorted
