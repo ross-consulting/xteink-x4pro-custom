@@ -1,5 +1,5 @@
 esptool v5.7.0
-Image size: 5439184 bytes
+Image size: 5461840 bytes
 
 ESP32-S3 Image Header
 =====================
@@ -22,25 +22,25 @@ Segments Information
 ====================
 Segment   Length   Load addr   File offs  Memory types
 -------  -------  ----------  ----------  ------------
-      0  0x243ea8  0x3c2d0020  0x00000018  DROM
-      1  0x07d04  0x3fc9e100  0x00243ec8  BYTE_ACCESSIBLE, MEM_INTERNAL, DRAM
-      2  0x0443c  0x40374000  0x0024bbd4  MEM_INTERNAL, IRAM
-      3  0x2ca188  0x42000020  0x00250018  IROM
-      4  0x15c6c  0x4037843c  0x0051a1a8  MEM_INTERNAL, IRAM
-      5  0x00020  0x5000179c  0x0052fe1c  RTC_DATA
-      6  0x00060  0x600fe000  0x0052fe44  RTC_DRAM, RTC_IRAM
+      0  0x2449d8  0x3c2d0020  0x00000018  DROM
+      1  0x07d04  0x3fc9e100  0x002449f8  BYTE_ACCESSIBLE, MEM_INTERNAL, DRAM
+      2  0x0390c  0x40374000  0x0024c704  MEM_INTERNAL, IRAM
+      3  0x2ceed0  0x42000020  0x00250018  IROM
+      4  0x1679c  0x4037790c  0x0051eef0  MEM_INTERNAL, IRAM
+      5  0x00020  0x5000179c  0x00535694  RTC_DATA
+      6  0x00060  0x600fe000  0x005356bc  RTC_DRAM, RTC_IRAM
 
 ESP32-S3 Image Footer
 =====================
-Checksum: 0xc9 (valid)
-Validation hash: 7e868ea0b85570f35e80e9574d4c00b9e908969d8421db149fb254e7da4e461f (valid)
+Checksum: 0xa1 (valid)
+Validation hash: 70bce155e76ff8900b629291bebedb8b3fd345c7e77d5ccf629410708a18c2eb (valid)
 
 Application Information
 =======================
 Project name: arduino-lib-builder
 App version: ee57070
 Compile time: Jul 20 2026 10:51:03
-ELF file SHA256: dff3bf19f5389471b75603ab62ace948abd07a785bc8b9dae2ed3469a58174e6
+ELF file SHA256: c148f45a9d59df7444fbcd43167f0f0bbee3b6c9ea87aa1a54e56d91736b5cdf
 ESP-IDF: v5.5.5
 Minimal eFuse block revision: 0.0
 Maximal eFuse block revision: 1.99

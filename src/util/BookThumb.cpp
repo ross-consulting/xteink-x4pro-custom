@@ -8,6 +8,7 @@
 #include <Txt.h>
 #include <Xtc.h>
 
+#include <functional>
 #include <string>
 
 namespace bookthumb {
@@ -18,8 +19,9 @@ constexpr char NOCOVER_SENTINEL_SUFFIX[] = ".ncv2";
 
 enum class FileStatus : uint8_t { Missing, EmptyMarker, NonEmpty };
 
+// Single SD open (no redundant exists() + openFileForRead() double lookup).
 FileStatus statThumbFile(const std::string& path) {
-  if (path.empty() || !Storage.exists(path.c_str())) return FileStatus::Missing;
+  if (path.empty()) return FileStatus::Missing;
   HalFile file;
   if (!Storage.openFileForRead("BTHM", path.c_str(), file)) return FileStatus::Missing;
   const size_t size = file.fileSize();
@@ -58,11 +60,33 @@ std::string pathPattern(const std::string& bookPath) {
   return {};
 }
 
+std::string pathPatternFast(const std::string& bookPath, const uint64_t fileSize, const uint32_t modificationTime) {
+  if (bookPath.empty()) return {};
+  if (FsHelpers::hasReflowableBookExtension(bookPath)) {
+    return std::string(CACHE_DIR) + "/epub_" + std::to_string(std::hash<std::string>{}(bookPath)) + "_" +
+           std::to_string(fileSize) + "_" + std::to_string(modificationTime) + "/thumb_[HEIGHT].bmp";
+  }
+  if (FsHelpers::hasXtcExtension(bookPath)) {
+    return std::string(CACHE_DIR) + "/xtc_" + std::to_string(std::hash<std::string>{}(bookPath)) +
+           "/thumb_[HEIGHT].bmp";
+  }
+  return {};
+}
+
+Probe probe(const std::string& pattern, const int height) {
+  const std::string thumbPath = thumbPathFor(pattern, height);
+  if (thumbPath.empty()) return Probe::NoCover;
+  const FileStatus status = statThumbFile(thumbPath);
+  if (status == FileStatus::NonEmpty) return Probe::Ready;
+  if (Storage.exists(noCoverSentinelPath(thumbPath).c_str())) return Probe::NoCover;
+  return Probe::Missing;
+}
+
 bool isReady(const std::string& pattern, const int height) {
   return statThumbFile(thumbPathFor(pattern, height)) == FileStatus::NonEmpty;
 }
 
-Result generate(const std::string& bookPath, const int height) {
+Result generate(const std::string& bookPath, const int height, std::string* const outPattern) {
   if (bookPath.empty() || height <= 0) return Result::Failed;
 
   if (FsHelpers::hasReflowableBookExtension(bookPath)) {
@@ -73,7 +97,10 @@ Result generate(const std::string& bookPath, const int height) {
     }
     const std::string thumbPath = epub->getThumbBmpPath(height);
     const FileStatus initial = statThumbFile(thumbPath);
-    if (initial == FileStatus::NonEmpty) return Result::Ready;
+    if (initial == FileStatus::NonEmpty) {
+      if (outPattern) *outPattern = epub->getThumbBmpPath();
+      return Result::Ready;
+    }
     const std::string sentinel = noCoverSentinelPath(thumbPath);
     if (Storage.exists(sentinel.c_str())) return Result::NoCover;
     if (initial == FileStatus::EmptyMarker) {
@@ -90,12 +117,19 @@ Result generate(const std::string& bookPath, const int height) {
       }
       epub->setupCacheDir();
       if (!Txt::convertCoverImageToBmp(companionCover, thumbPath, height)) return Result::Failed;
-      return statThumbFile(thumbPath) == FileStatus::NonEmpty ? Result::Ready : Result::Failed;
+      if (statThumbFile(thumbPath) == FileStatus::NonEmpty) {
+        if (outPattern) *outPattern = epub->getThumbBmpPath();
+        return Result::Ready;
+      }
+      return Result::Failed;
     }
 
     const bool ok = epub->generateThumbBmpFromSource(height);
     const FileStatus after = statThumbFile(thumbPath);
-    if (ok && after == FileStatus::NonEmpty) return Result::Ready;
+    if (ok && after == FileStatus::NonEmpty) {
+      if (outPattern) *outPattern = epub->getThumbBmpPath();
+      return Result::Ready;
+    }
     if (after == FileStatus::EmptyMarker) {
       writeNoCoverSentinel(thumbPath);
       return Result::NoCover;
@@ -111,7 +145,10 @@ Result generate(const std::string& bookPath, const int height) {
     }
     const std::string thumbPath = xtc->getThumbBmpPath(height);
     const FileStatus initial = statThumbFile(thumbPath);
-    if (initial == FileStatus::NonEmpty) return Result::Ready;
+    if (initial == FileStatus::NonEmpty) {
+      if (outPattern) *outPattern = xtc->getThumbBmpPath();
+      return Result::Ready;
+    }
     const std::string sentinel = noCoverSentinelPath(thumbPath);
     if (Storage.exists(sentinel.c_str())) return Result::NoCover;
     if (initial == FileStatus::EmptyMarker) {
@@ -120,7 +157,10 @@ Result generate(const std::string& bookPath, const int height) {
     if (!xtc->load()) return Result::Failed;
     const bool ok = xtc->generateThumbBmp(height);
     const FileStatus after = statThumbFile(thumbPath);
-    if (ok && after == FileStatus::NonEmpty) return Result::Ready;
+    if (ok && after == FileStatus::NonEmpty) {
+      if (outPattern) *outPattern = xtc->getThumbBmpPath();
+      return Result::Ready;
+    }
     if (after == FileStatus::EmptyMarker) {
       writeNoCoverSentinel(thumbPath);
       return Result::NoCover;

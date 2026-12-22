@@ -103,6 +103,10 @@ class PersistableStore : public PersistableStoreBase {
     std::lock_guard<std::mutex> lock(storeMutex);
     JsonDocument doc;
     static_cast<const T*>(this)->toJson(doc);
+    if (doc.overflowed()) {
+      LOG_ERR("PERSIST", "JSON document overflowed while saving %s", T::getFilePath());
+      return false;
+    }
     return writeDocToFile(T::getFilePath(), doc);
   }
 

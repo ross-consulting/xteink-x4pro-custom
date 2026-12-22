@@ -4,6 +4,7 @@
 #include <string>
 
 class SyncRequest;
+struct SessionLogEntry;
 
 // Append-only history of measured reading sessions on the SD card
 // (/.crosspoint/reading_sessions.jsonl, one JSON object per line):
@@ -28,5 +29,13 @@ bool append(const std::string& document, const std::string& bookPath, const std:
 // Uploads sessions the configured account has not acknowledged, oldest first.
 // One call sends a bounded number; the rest follow on later syncs.
 bool upload(SyncRequest& sync);
+
+// Local calendar day number (days since 1970-01-01) for a UTC Unix timestamp,
+// using the configured timezone rule. Returns 0 when utc <= 0.
+int32_t localDay(int64_t utc);
+
+// Streams valid entries from /.crosspoint/reading_sessions.jsonl to visit().
+// Returns true when the file is absent or read to EOF; false on open/OOM failure.
+bool forEach(void (*visit)(const SessionLogEntry&, void*), void* ctx);
 
 }  // namespace readingSessionLog

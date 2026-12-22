@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <new>
 
 namespace {
 constexpr size_t MAX_TITLE_BYTES = 80;
@@ -19,17 +21,33 @@ std::string truncateUtf8(const std::string& s, const size_t maxBytes) {
 }
 }  // namespace
 
+void BookStatsStore::accumulateDay(std::array<DayStat, 7>& target, const int32_t day, const uint32_t seconds) {
+  if (day <= 0 || seconds == 0) return;
+  const size_t slot = static_cast<size_t>(((day % 7) + 7) % 7);
+  if (target[slot].day == day) {
+    target[slot].seconds += seconds;
+  } else if (day > target[slot].day) {
+    target[slot].day = day;
+    target[slot].seconds = seconds;
+  }
+}
+
 void BookStatsStore::clear() {
   stats.clear();
   retired = {};
+  week = {};
+  totalSessions = 0;
+  importedSessions = false;
 }
 
 void BookStatsStore::recordSession(const std::string& path, const std::string& title, const std::string& author,
                                    const uint32_t pages, const uint32_t seconds, const int64_t timestamp,
-                                   const bool completed) {
+                                   const bool completed, const uint16_t progressBp, const int32_t localDay) {
   if (path.empty() || (pages == 0 && seconds == 0 && !completed)) {
     return;
   }
+
+  const uint16_t clampedProgress = completed ? 10000u : std::min<uint16_t>(progressBp, 10000u);
 
   auto it = std::find_if(stats.begin(), stats.end(), [&path](const BookStat& s) { return s.path == path; });
   if (it != stats.end()) {
@@ -37,6 +55,11 @@ void BookStatsStore::recordSession(const std::string& path, const std::string& t
     it->activeSeconds += seconds;
     it->completed = it->completed || completed;
     it->lastReadTimestamp = std::max(it->lastReadTimestamp, timestamp);
+    if (it->completed) {
+      it->progressBp = 10000u;
+    } else if (clampedProgress > 0) {
+      it->progressBp = clampedProgress;
+    }
     if (!title.empty()) it->title = truncateUtf8(title, MAX_TITLE_BYTES);
     if (!author.empty()) it->author = truncateUtf8(author, MAX_AUTHOR_BYTES);
   } else {
@@ -48,6 +71,7 @@ void BookStatsStore::recordSession(const std::string& path, const std::string& t
         retired.pages += minIt->pagesRead;
         retired.seconds += minIt->activeSeconds;
         if (minIt->completed) retired.completed++;
+        retired.books++;
         stats.erase(minIt);
       }
     }
@@ -59,11 +83,186 @@ void BookStatsStore::recordSession(const std::string& path, const std::string& t
     stat.pagesRead = pages;
     stat.activeSeconds = seconds;
     stat.lastReadTimestamp = timestamp;
+    stat.progressBp = clampedProgress;
     stat.completed = completed;
     stats.push_back(std::move(stat));
   }
 
+  if (seconds >= MIN_SESSION_SECONDS) {
+    totalSessions++;
+  }
+  accumulateDay(week, localDay, seconds);
+
   saveToFile();
+}
+
+bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
+  if (importedSessions) return true;
+  if (!forEach) return false;
+
+  struct ImportSlot {
+    uint32_t seconds = 0;
+    int64_t latestEndTs = 0;
+    uint16_t latestBp = 0;
+  };
+  std::unique_ptr<ImportSlot[]> slots(new (std::nothrow) ImportSlot[MAX_STATS]{});
+  if (!slots) {
+    LOG_ERR("STATS", "OOM: session log import table");
+    return false;
+  }
+
+  // Work on a staging copy so a mid-scan failure leaves `stats` untouched.
+  std::vector<BookStat> working = stats;
+
+  struct ImportCtx {
+    std::vector<BookStat>* stats;
+    ImportSlot* slots;
+    std::array<DayStat, 7> importedWeek{};
+    uint64_t overflowSeconds = 0;
+    uint32_t importedSessions = 0;
+    bool sawAny = false;
+  } ctx{&working, slots.get()};
+
+  const auto visit = [](const SessionLogEntry& entry, void* user) {
+    auto& c = *static_cast<ImportCtx*>(user);
+    if (entry.seconds == 0) return;
+
+    c.sawAny = true;
+    if (entry.seconds >= MIN_SESSION_SECONDS) {
+      c.importedSessions++;
+    }
+    accumulateDay(c.importedWeek, entry.day, entry.seconds);
+
+    if (!entry.path || entry.path[0] == '\0') {
+      c.overflowSeconds += entry.seconds;
+      return;
+    }
+
+    const int64_t endTs = entry.start > 0 ? entry.start + static_cast<int64_t>(entry.seconds) : 0;
+    const bool done = entry.toBp >= COMPLETED_PROGRESS_BP;
+    const uint16_t bp = done ? 10000u : std::min<uint16_t>(entry.toBp, 10000u);
+
+    auto& list = *c.stats;
+    auto it = std::find_if(list.begin(), list.end(),
+                           [&entry](const BookStat& s) { return s.path == entry.path; });
+
+    // Reconcile moved/renamed books (e.g., finished books moved into /Read)
+    // by matching a unique existing row with the same filename or title.
+    if (it == list.end()) {
+      const char* slash = std::strrchr(entry.path, '/');
+      const char* base = slash ? slash + 1 : entry.path;
+      const size_t baseLen = std::strlen(base);
+      if (baseLen > 0) {
+        auto match = list.end();
+        int matches = 0;
+        for (auto cand = list.begin(); cand != list.end(); ++cand) {
+          const size_t cs = cand->path.find_last_of('/');
+          const char* candBase = cs == std::string::npos ? cand->path.c_str() : cand->path.c_str() + cs + 1;
+          if (std::strcmp(candBase, base) == 0) {
+            match = cand;
+            if (++matches > 1) break;
+          }
+        }
+        if (matches == 1) it = match;
+      }
+      if (it == list.end() && entry.title && entry.title[0] != '\0') {
+        auto match = list.end();
+        int matches = 0;
+        for (auto cand = list.begin(); cand != list.end(); ++cand) {
+          if (cand->title == entry.title) {
+            match = cand;
+            if (++matches > 1) break;
+          }
+        }
+        if (matches == 1) it = match;
+      }
+    }
+
+    if (it != list.end()) {
+      const size_t idx = static_cast<size_t>(it - list.begin());
+      auto& slot = c.slots[idx];
+      slot.seconds += entry.seconds;
+      if (bp > 0 && endTs >= slot.latestEndTs) {
+        slot.latestEndTs = endTs;
+        slot.latestBp = bp;
+      } else if (endTs > slot.latestEndTs) {
+        slot.latestEndTs = endTs;
+      }
+      it->completed = it->completed || done;
+      if (it->title.empty() && entry.title && entry.title[0] != '\0') {
+        it->title = truncateUtf8(entry.title, MAX_TITLE_BYTES);
+      }
+      return;
+    }
+
+    if (list.size() >= MAX_STATS) {
+      c.overflowSeconds += entry.seconds;
+      return;
+    }
+
+    BookStat stat;
+    stat.path = entry.path;
+    if (entry.title && entry.title[0] != '\0') {
+      stat.title = truncateUtf8(entry.title, MAX_TITLE_BYTES);
+    }
+    stat.activeSeconds = 0;  // finalized below via max(existing, logSum)
+    stat.lastReadTimestamp = endTs;
+    stat.progressBp = bp;
+    stat.completed = done;
+    const size_t idx = list.size();
+    list.push_back(std::move(stat));
+    c.slots[idx].seconds = entry.seconds;
+    c.slots[idx].latestEndTs = endTs;
+    c.slots[idx].latestBp = bp;
+  };
+
+  if (!forEach(visit, &ctx)) {
+    return false;
+  }
+
+  for (size_t i = 0; i < working.size(); ++i) {
+    const auto& slot = slots[i];
+    if (slot.seconds > working[i].activeSeconds) {
+      working[i].activeSeconds = slot.seconds;
+    }
+    if (working[i].completed) {
+      working[i].progressBp = 10000u;
+    } else if (slot.latestBp > 0 && (working[i].progressBp == 0 || slot.latestEndTs >= working[i].lastReadTimestamp)) {
+      working[i].progressBp = slot.latestBp;
+    }
+    if (slot.latestEndTs > working[i].lastReadTimestamp) {
+      working[i].lastReadTimestamp = slot.latestEndTs;
+    }
+  }
+
+  const uint64_t prevRetiredSeconds = retired.seconds;
+  const uint32_t prevSessions = totalSessions;
+  const auto prevWeek = week;
+  std::vector<BookStat> prevStats = std::move(stats);
+
+  stats = std::move(working);
+  retired.seconds = std::max(retired.seconds, ctx.overflowSeconds);
+  totalSessions = std::max(totalSessions, ctx.importedSessions);
+  for (size_t i = 0; i < week.size(); ++i) {
+    if (ctx.importedWeek[i].day > week[i].day) {
+      week[i] = ctx.importedWeek[i];
+    } else if (ctx.importedWeek[i].day == week[i].day && ctx.importedWeek[i].day > 0) {
+      week[i].seconds = std::max(week[i].seconds, ctx.importedWeek[i].seconds);
+    }
+  }
+
+  importedSessions = true;
+  if (ctx.sawAny || !stats.empty()) {
+    if (!saveToFile()) {
+      stats = std::move(prevStats);
+      retired.seconds = prevRetiredSeconds;
+      totalSessions = prevSessions;
+      week = prevWeek;
+      importedSessions = false;
+      return false;
+    }
+  }
+  return true;
 }
 
 void BookStatsStore::updatePath(const std::string& oldPath, const std::string& newPath) {
@@ -94,6 +293,7 @@ void BookStatsStore::updatePath(const std::string& oldPath, const std::string& n
       newIt->activeSeconds += oldIt->activeSeconds;
       newIt->completed = newIt->completed || oldIt->completed;
       newIt->lastReadTimestamp = std::max(newIt->lastReadTimestamp, oldIt->lastReadTimestamp);
+      newIt->progressBp = newIt->completed ? 10000u : std::max(newIt->progressBp, oldIt->progressBp);
       if (newIt->title.empty() && !oldIt->title.empty()) newIt->title = oldIt->title;
       if (newIt->author.empty() && !oldIt->author.empty()) newIt->author = oldIt->author;
       stats.erase(oldIt);
@@ -108,6 +308,8 @@ void BookStatsStore::updatePath(const std::string& oldPath, const std::string& n
 
 StatTotals BookStatsStore::totals() const {
   StatTotals total = retired;
+  total.sessions = totalSessions;
+  total.books = retired.books + static_cast<uint32_t>(stats.size());
   for (const auto& s : stats) {
     total.pages += s.pagesRead;
     total.seconds += s.activeSeconds;
@@ -116,12 +318,42 @@ StatTotals BookStatsStore::totals() const {
   return total;
 }
 
+uint64_t BookStatsStore::last7DaysSeconds(const int32_t todayDay) const {
+  int32_t anchor = todayDay;
+  if (anchor <= 0) {
+    for (const auto& d : week) {
+      if (d.day > anchor) anchor = d.day;
+    }
+  }
+  if (anchor <= 0) return 0;
+
+  uint64_t sum = 0;
+  for (const auto& d : week) {
+    if (d.day > anchor - 7 && d.day <= anchor) {
+      sum += d.seconds;
+    }
+  }
+  return sum;
+}
+
 void BookStatsStore::toJson(JsonDocument& doc) const {
   doc["version"] = 1;
+  doc["total_sessions"] = totalSessions;
+  doc["imported_sessions"] = importedSessions;
+
   JsonObject ret = doc["retired"].to<JsonObject>();
   ret["pages"] = retired.pages;
   ret["seconds"] = retired.seconds;
   ret["completed"] = retired.completed;
+  ret["books"] = retired.books;
+
+  JsonArray weekArr = doc["week"].to<JsonArray>();
+  for (const auto& d : week) {
+    if (d.day <= 0 || d.seconds == 0) continue;
+    JsonObject obj = weekArr.add<JsonObject>();
+    obj["day"] = d.day;
+    obj["seconds"] = d.seconds;
+  }
 
   JsonArray arr = doc["books"].to<JsonArray>();
   for (const auto& s : stats) {
@@ -132,6 +364,7 @@ void BookStatsStore::toJson(JsonDocument& doc) const {
     obj["pages_read"] = s.pagesRead;
     obj["active_seconds"] = s.activeSeconds;
     obj["last_read_timestamp"] = s.lastReadTimestamp;
+    if (s.progressBp > 0) obj["progress_bp"] = s.progressBp;
     obj["completed"] = s.completed;
   }
 }
@@ -144,14 +377,23 @@ bool BookStatsStore::fromJson(JsonVariantConst doc) {
     JsonVariantConst booksVar = obj["books"];
     if (!booksVar.is<JsonArrayConst>()) return false;
 
-    stats.clear();
-    retired = {};
+    clear();
+    totalSessions = obj["total_sessions"] | 0u;
+    importedSessions = obj["imported_sessions"] | false;
 
     JsonObjectConst ret = obj["retired"].as<JsonObjectConst>();
     if (!ret.isNull()) {
       retired.pages = ret["pages"] | 0ull;
       retired.seconds = ret["seconds"] | 0ull;
       retired.completed = ret["completed"] | 0u;
+      retired.books = ret["books"] | 0u;
+    }
+
+    JsonArrayConst weekArr = obj["week"].as<JsonArrayConst>();
+    if (!weekArr.isNull()) {
+      for (JsonObjectConst d : weekArr) {
+        accumulateDay(week, d["day"] | static_cast<int32_t>(0), d["seconds"] | 0u);
+      }
     }
 
     JsonArrayConst arr = booksVar.as<JsonArrayConst>();
@@ -169,14 +411,15 @@ bool BookStatsStore::fromJson(JsonVariantConst doc) {
       stat.activeSeconds = item["active_seconds"] | 0ull;
       stat.lastReadTimestamp = item["last_read_timestamp"] | static_cast<int64_t>(0);
       stat.completed = item["completed"] | false;
+      const uint16_t bp = item["progress_bp"] | static_cast<uint16_t>(0);
+      stat.progressBp = stat.completed ? 10000u : std::min<uint16_t>(bp, 10000u);
       stats.push_back(std::move(stat));
     }
     return true;
   }
 
   if (doc.is<JsonArrayConst>()) {
-    stats.clear();
-    retired = {};
+    clear();
     JsonArrayConst arr = doc.as<JsonArrayConst>();
     stats.reserve(std::min<size_t>(arr.size(), MAX_STATS));
     for (JsonObjectConst item : arr) {
@@ -192,6 +435,7 @@ bool BookStatsStore::fromJson(JsonVariantConst doc) {
       stat.activeSeconds = item["active_seconds"] | 0ull;
       stat.lastReadTimestamp = item["last_read_timestamp"] | static_cast<int64_t>(0);
       stat.completed = item["completed"] | false;
+      stat.progressBp = stat.completed ? 10000u : 0u;
       stats.push_back(std::move(stat));
     }
     requestResave();

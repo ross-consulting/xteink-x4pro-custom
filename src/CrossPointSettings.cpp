@@ -132,6 +132,8 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
     doc["keyboardLayouts"] = keyboardLayouts;
   }
 
+  doc["libraryVisibleTabs"] = libraryVisibleTabs;
+
   bleturner::writeJson(ble, doc);
 }
 
@@ -321,6 +323,14 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   // Absent means unconfigured, which is the default.
   if (doc["keyboardLayouts"].is<uint16_t>()) {
     keyboardLayouts = doc["keyboardLayouts"].as<uint16_t>();
+  }
+
+  if (doc["libraryVisibleTabs"].is<uint8_t>()) {
+    const uint8_t storedVisibleTabs = doc["libraryVisibleTabs"].as<uint8_t>();
+    libraryVisibleTabs = library_tabs::sanitize(storedVisibleTabs);
+    if (libraryVisibleTabs != storedVisibleTabs) needsResave = true;
+  } else {
+    libraryVisibleTabs = library_tabs::DEFAULT_MASK;
   }
 
   if (!bleturner::readJson(ble, doc)) {

@@ -1,33 +1,29 @@
 #pragma once
 
-#include <string>
-#include <vector>
+#include <cstdint>
+#include <memory>
 
-#include "activities/UiListActivity.h"
 #include "BookStatsStore.h"
-#include "components/UITheme.h"
-
-struct BookStatDisplay {
-  std::string title;
-  std::string author;
-  uint32_t pagesRead;
-  uint64_t activeSeconds;
-  int64_t lastReadTimestamp;
-};
+#include "activities/UiListActivity.h"
 
 class ReadingStatsActivity final : public UiListActivity {
  public:
   explicit ReadingStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
   void onEnter() override;
-  void activateIndex(int index) override;
-  const char* headerTitle() const override;
 
- private:
+ protected:
   int listCount() const override;
   void buildScreen(UiScreen& screen) override;
+  void activateIndex(int index) override;
+  void onBackButton() override;
+  const char* headerTitle() const override;
+  void drawFooter() override;
 
-  std::vector<freeink::ui::ListItem> rows;
-  std::vector<std::string> rowLabels;
-  std::vector<std::string> rowValues;
+ private:
+  std::unique_ptr<uint16_t[]> sortedIndices;
+  uint16_t sortedCount = 0;
+  uint64_t maxBookSeconds = 1;
+  StatTotals cachedTotals{};
+  uint64_t cachedWeekSeconds = 0;
 };

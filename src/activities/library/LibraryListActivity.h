@@ -13,8 +13,10 @@
 
 #include "RecentBooksStore.h"
 #include "activities/UiTabListActivity.h"
+#include "activities/library/TabVisibilityPopup.h"
 #include "components/HomeCoverCache.h"
 #include "components/OptionPopup.h"
+#include "util/LibraryTabMask.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
 // or author. The Recent shelf orders by file modification time (when a book
@@ -54,9 +56,15 @@ class LibraryListActivity final : public UiTabListActivity {
   void swipeDelete(int index) override;
 #endif
   int tabCount() const override;
+  int tabNavCount() const override { return library_tabs::COUNT; }
+  int tabIdAt(int slot) const override;
   int activeTab() const override;
   const char* tabLabel(int index) const override;
   freeink::ui::TabIndicator tabIndicator(int index) const override;
+  freeink::ui::BitmapRef tabBarTrailingIcon() const override;
+  bool tabBarTrailingFocused() const override;
+  bool tabBarCompactText() const override;
+  void onTabBarTrailingAction() override;
   void onTabAction(int index) override;
   void stepTab(int direction) override;
   bool handleCustomInput() override;
@@ -102,6 +110,11 @@ class LibraryListActivity final : public UiTabListActivity {
   void selectTab(int index, bool toggleIfActive);
   void applyTab(int index, bool toggleIfActive);
   void toggleSortDirection();
+  void rebuildVisibleTabs(uint8_t extraMask = 0);
+  bool isTabVisible(int tabId) const;
+  int slotForTab(int tabId) const;
+  void openTabPicker(bool fromGearButton);
+  void applyVisibleTabs(uint8_t mask);
   bool seriesActive() const;
   bool showingGroups() const;
   void ensureSeriesLoaded();
@@ -123,7 +136,7 @@ class LibraryListActivity final : public UiTabListActivity {
   void buildGrid(UiScreen& screen);
   bool paintGridCover(freeink::ui::DrawTarget& target, freeink::ui::Rect rect, size_t slotIndex);
   bool resolveCoverEntry(int entry, std::string& path, std::string& label, std::string& pattern);
-  void generateNextPendingCover();
+  void generatePendingCovers();
 
   // Data
   void applyFilter();
@@ -216,6 +229,7 @@ class LibraryListActivity final : public UiTabListActivity {
   static constexpr size_t MAX_GRID_SLOTS = 6;
   struct CoverSlot {
     enum class State : uint8_t { Empty, Pending, Ready, None };
+    int entryIndex = -1;
     std::string path;
     std::string label;
     std::string pattern;
@@ -228,6 +242,7 @@ class LibraryListActivity final : public UiTabListActivity {
   int gridTopIndex = 0;
   int gridPageItems = 6;
   std::atomic<int> gridPageDelta{0};
+  std::atomic<bool> coverGenInterrupt{false};
 
   // Pinned overlay state: visible pins map to store entries and their RecentAsc
   // rows (0xFFFF when not indexed). Current-direction rows to skip are sorted
@@ -241,7 +256,10 @@ class LibraryListActivity final : public UiTabListActivity {
   bool lockNextConfirmRelease = false;
   bool lockNextBackRelease = false;
 
-  // Row options modal (Recent long-press menu); owned here so it outlives the
-  // touch event that opened it.
+  // Row options modal (Recent long-press menu) and Library tab-visibility picker.
   OptionPopup optionPopup;
+  TabVisibilityPopup tabVisibilityPopup;
+  uint8_t visibleTabIds[library_tabs::COUNT] = {0, 1, 2, 3};
+  uint8_t visibleTabCount = library_tabs::COUNT;
+  bool tabBarGearFocused = false;
 };

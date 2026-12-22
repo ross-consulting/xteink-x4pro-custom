@@ -7,28 +7,35 @@ An unofficial community fork of [CrossPoint Reader](https://github.com/crosspoin
 This repository is built directly on top of the following open-source projects, all original copyrights and licenses preserved intact:
 
 - **Upstream Firmware:** [crosspoint-reader/crosspoint-reader](https://github.com/crosspoint-reader/crosspoint-reader) (`develop` @ `36db317`) — MIT License for original CrossPoint code; combined firmware binaries are distributed under **GPLv3** due to wolfSSL. See [LICENSE](LICENSE) and [licenses/README.md](licenses/README.md).
+- **Library Tab Visibility Picker:** Ported from [crosspoint-reader/crosspoint-reader#4772](https://github.com/crosspoint-reader/crosspoint-reader/pull/4772) (`kydorn/crosspoint-reader`, `libraryVisibleTabs` + tab-bar gear icon + `TabVisibilityPopup`), adapted to include the Series tab (`DEFAULT_MASK = 0x0F`).
 - **Display & UI SDK:** [Free-Ink/freeink-sdk](https://github.com/Free-Ink/freeink-sdk) (submodule @ `564922d`), including [lucide-icons/lucide](https://github.com/lucide-icons/lucide) (`c81680e`) and [Free-Ink/epdiy](https://github.com/Free-Ink/epdiy) (`76d3793`).
 - **Libraries & Test Tooling:** [ArduinoJson](https://github.com/bblanchon/ArduinoJson), [GoogleTest](https://github.com/google/googletest), [PlatformIO](https://platformio.org/), and [esptool](https://github.com/espressif/esptool).
-- **Feature Inspiration:** Licorice-style on-device reading statistics and Calibre / EPUB 3 series metadata browsing.
+- **Feature Inspiration:** Licorice-style on-device reading statistics dashboard and Calibre / EPUB 3 series metadata browsing.
 
 ## Custom Features Added (Branch `x4pro-custom`)
 
-### 1. On-Device Reading Stats (`Settings > Reader > Reading Stats`)
-- Persistent per-book and overall store (`/.crosspoint/book_stats.json`, up to 500 live records + persisted `retired` eviction totals so overall totals never shrink).
-- Tracks **completed books** (deduplicated per path, even if you reach end-of-book and page back), **forward page turns** (normal taps, queued multi-turns, and Bluetooth remote page turns), and **active reading time** (tracked even when RTC/wall clock is unset, while leaving CrossPoint's `reading_sessions.jsonl` and KOReader sync unchanged).
-- Automatically updates/merges book stats on file and directory moves/renames (`/Read` auto-move, File Browser, Web Server, and WebDAV).
-- Automatically migrates legacy root-array JSON stats.
+### 1. Homepage Reading Stats Dashboard (`Home > Reading Stats`)
+- Promoted from Settings directly to a first-class **Homepage button** across all 5 home themes (**Classic**, **Lyra**, **Lyra 3 Covers**, **RoundedRaff**, and **Cover Grid**), with a custom upright bar-chart icon (`StatsIcon`), shared `menuRowLayout()` fitting so touch hit targets match rendered rows across every theme, and Back-to-Home focus restoration.
+- **Visual e-ink Dashboard (`ReadingStatsActivity`):**
+  - Top **2×2 KPI metric card grid**: **Reading Time**, **Last 7 Days**, **Books Finished**, and **Pages Read**.
+  - Summary strip showing total sessions and tracked books.
+  - Scrollable **Top Books** breakdown ranked by reading time, with proportional horizontal share bars (`fui::progressBar`), **Finished** / `%` / **Not on card** status badges, and tap-to-open directly into the reader.
+- **Historical Session Backfill & Persistence (`BookStatsStore`):**
+  - Automatically performs a one-time backfill from existing `/.crosspoint/reading_sessions.jsonl` history on first boot (reconciling moved/renamed books, avoiding double-counting, rolling back atomically on I/O or OOM failure, and never overwriting an unreadable `book_stats.json`).
+  - Persistent per-book and overall store (`/.crosspoint/book_stats.json`, up to 500 live records + persisted `retired` eviction totals + rolling 7-day daily totals).
+  - Tracks **completed books** (deduplicated per path), **forward page turns** (taps, queued multi-turns, and Bluetooth remote page turns), **active reading time** (offline-clock safe), and **book progress**, automatically updating/merging stats on file and directory moves/renames (`/Read` auto-move, File Browser, Web Server, and WebDAV).
 
-### 2. Integrated Library Series Browsing (`Library > Series` & `Settings > Library > Browse Series`)
+### 2. Integrated Library Series Browsing & Tab Visibility Picker (`Library`)
 - Bumps the on-device library index to `CLIX` v3 (`CLIX_FORMAT_VERSION = 3`) so Calibre and EPUB 3 series names + numeric ranks are parsed once and reused across rebuilds.
 - Adds a **Series** tab directly inside the Library screen (with `Settings > Library > Browse Series` routing straight to it).
 - Case-insensitive series grouping (`SeriesCatalog`), ascending numeric/decimal ordering (`0, 1, 1.5, 2, 10`), missing ranks sorted last, and title-order tie-breaking.
+- Restores the **Library tab-bar gear icon** (`TabVisibilityPopup` + `libraryVisibleTabs` setting from PR #4772) so you can choose which of **Recent**, **Title**, **Author**, and **Series** tabs appear in the tab bar.
 
 ### 3. Library & Series All-Books Cover View (Toggleable List / Cover Grid)
 - Header toggle button (grid/list icon) in Library AND persistent setting at `Settings > Library > Library Cover View` (`libraryCoverView`).
-- Fixed **3×2 portrait / 5×1 landscape** cover grid backed by `HomeCoverCache` (PSRAM).
+- Fixed **3×2 portrait / 5×1 landscape** cover grid backed by a **48-slot cross-page PSRAM LRU cover cache** (`HomeCoverCache::beginLru(48)`, ~220 KB PSRAM) so paging across up to 8 pages or switching tabs blits directly from PSRAM with zero SD reads.
 - Works across **Recent**, **Title**, **Author**, **Series groups** (displays first book's cover + `"Series Name (N)"`), and **inside a Series** (displays cover + `"#rank Title"`).
-- **No need to open books first:** `bookthumb` generates and caches missing thumbnails on-demand progressively for visible cards (one per render pass so Back, page turns, and opening books stay responsive), with versioned `.ncv2` no-cover sentinels so coverless books aren't re-parsed on every visit while legacy 0-byte markers are retried once.
+- **Fast zero-open browsing & batched generation:** `bookthumb::pathPatternFast()` derives thumbnail cache paths directly from CLIX index metadata (`fileSize`, `modificationTime`) without opening `.epub` files, `bookthumb::probe()` uses a single SD open and recognizes `.ncv2` no-cover sentinels immediately, and `generatePendingCovers()` batches uncached covers on a page into one interruptible repaint (aborting immediately on touch/button input) instead of 6 separate e-ink refreshes.
 - Expanded EPUB cover discovery (`meta name="cover"` id or href, guide cover page, meta cover XHTML page, heuristic cover image skipping `"back"`, and first non-nav XHTML page `<img>`/`<image>` scan) plus high-res JPEG (1/2 and 1/4 hardware-scaled decode up to 8192×12288) and PNG (up to 4096×6144) decoding.
 
 ## Building & Testing Locally
@@ -37,11 +44,11 @@ Run from PowerShell on Windows (requires Python 3, WSL with `cmake`, `ninja`, `g
 ```powershell
 .\scripts\build-and-test.ps1
 ```
-This regenerates i18n, runs the full GoogleTest/CTest host suite (`1,357` tests), compiles the `x4pro` ESP32-S3 firmware with PlatformIO, validates the image with `esptool --chip esp32s3 image-info`, and writes `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`, `artifacts/SHA256SUMS`, and `artifacts/image-info.txt`.
+This regenerates i18n, runs the full GoogleTest/CTest host suite (`1,370` tests), compiles the `x4pro` ESP32-S3 firmware with PlatformIO, validates the image with `esptool --chip esp32s3 image-info`, and writes `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`, `artifacts/SHA256SUMS`, and `artifacts/image-info.txt`.
 
 ## Verification Summary
 
-- **Host test suite:** `1,357 / 1,357` passed (all 1,333 upstream tests + 24 new tests across `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, and `BookThumbTest`).
-- **Firmware build:** `pio run -e x4pro` succeeded (`RAM 34.7%`, `Flash 82.9%`, `5,439,184` bytes).
+- **Host test suite:** `1,370 / 1,370` passed (all 1,333 upstream tests + 37 custom tests across `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, and `LibraryTabMaskTest`).
+- **Firmware build:** `pio run -e x4pro` succeeded (`ESP32-S3`, 16 MB flash, 8 MB PSRAM).
 - **Image validation:** `esptool --chip esp32s3 image-info` confirmed valid ESP32-S3 16 MB DIO image, valid checksum, and valid embedded validation hash (see [artifacts/image-info.txt](artifacts/image-info.txt) and [artifacts/SHA256SUMS](artifacts/SHA256SUMS)).
 - **Hardware flashing:** Back up your SD card and device flash before flashing `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`.

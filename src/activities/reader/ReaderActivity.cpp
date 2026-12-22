@@ -148,8 +148,10 @@ void ReaderActivity::flushReaderSession() {
   const auto seconds = readerSession.activeSeconds();
   const bool completed = isAtEndOfBook() || reachedEnd.exchange(false, std::memory_order_relaxed);
   if (pages || seconds || completed) {
-    BOOK_STATS.recordSession(bookPath, getBookTitle(), getBookAuthor(), pages, seconds,
-                             readingSessionLog::clockNow(), completed);
+    const int64_t now = readingSessionLog::clockNow();
+    const int64_t dayTs = readerSession.startTime() > 0 ? readerSession.startTime() : now;
+    BOOK_STATS.recordSession(bookPath, getBookTitle(), getBookAuthor(), pages, seconds, now, completed,
+                             readerSession.endProgressBp(), readingSessionLog::localDay(dayTs));
   }
 
   if (!readerSession.isEmitWorthy()) {

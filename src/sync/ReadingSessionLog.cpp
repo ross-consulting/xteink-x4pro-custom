@@ -17,6 +17,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "BookStatsStore.h"
 #include "SyncRequest.h"
 
 namespace {
@@ -52,12 +53,25 @@ int utcOffsetMinutes(const time_t at) {
 // Reads the line that starts at offset, without its newline, and moves offset past it.
 // An overlong line comes back empty. Returns false, leaving offset alone, when no
 // complete line is left: the end of the log, an unfinished last line, or a read error.
-bool readLine(HalFile& file, size_t& offset, char* line, const size_t size) {
+// Sets *ioError = true when a seek/read error occurs before EOF.
+bool readLine(HalFile& file, size_t& offset, char* line, const size_t size, bool* ioError = nullptr) {
   size_t next = offset;
   bool overlong = false;
-  while (file.seek(next)) {
+  const size_t totalSize = file.size();
+  while (next < totalSize) {
+    if (!file.seek(next)) {
+      if (ioError) *ioError = true;
+      return false;
+    }
     const int got = file.read(line, size - 1);
-    if (got <= 0) return false;
+    if (got < 0) {
+      if (ioError) *ioError = true;
+      return false;
+    }
+    if (got == 0) {
+      if (ioError && next < totalSize) *ioError = true;
+      return false;
+    }
     if (const void* newline = memchr(line, '\n', got)) {
       const size_t length = static_cast<const char*>(newline) - line;
       line[overlong ? 0 : length] = '\0';
@@ -279,4 +293,61 @@ bool readingSessionLog::upload(SyncRequest& sync) {
   }
   file.close();
   return ok;
+}
+
+int32_t readingSessionLog::localDay(const int64_t utc) {
+  if (utc < MIN_START) return 0;
+  const int tzMin = utcOffsetMinutes(static_cast<time_t>(utc));
+  const int64_t localSec = utc + static_cast<int64_t>(tzMin) * 60;
+  return localSec > 0 ? static_cast<int32_t>(localSec / 86400) : 0;
+}
+
+bool readingSessionLog::forEach(void (*visit)(const SessionLogEntry&, void*), void* ctx) {
+  if (!visit) return false;
+  if (!Storage.exists(LOG_PATH)) return true;
+
+  HalFile file = Storage.open(LOG_PATH);
+  if (!file) return false;
+
+  const auto lineBuffer = makeUniqueNoThrow<char[]>(MAX_LINE + 1);
+  if (!lineBuffer) {
+    file.close();
+    return false;
+  }
+  char* const line = lineBuffer.get();
+
+  size_t offset = 0;
+  uint32_t lineCount = 0;
+  bool ioError = false;
+  while (readLine(file, offset, line, MAX_LINE + 1, &ioError)) {
+    if ((++lineCount & 0x3Fu) == 0) delay(1);
+    if (line[0] == '\0') continue;
+
+    JsonDocument doc;
+    const DeserializationError err = deserializeJson(doc, line);
+    if (err == DeserializationError::NoMemory) {
+      file.close();
+      return false;
+    }
+    if (err != DeserializationError::Ok || !doc.is<JsonObjectConst>()) continue;
+
+    const int64_t start = doc["start"] | static_cast<int64_t>(0);
+    const uint32_t seconds = doc["secs"] | 0u;
+    if (start < MIN_START || seconds < MIN_SECONDS || seconds > MAX_SECONDS) continue;
+
+    const int tzMin = std::clamp(doc["tz"] | 0, -720, 840);
+    const int64_t localSec = start + static_cast<int64_t>(tzMin) * 60;
+
+    SessionLogEntry entry{};
+    entry.path = doc["path"] | "";
+    entry.title = doc["title"] | "";
+    entry.start = start;
+    entry.seconds = seconds;
+    entry.toBp = std::min<uint16_t>(doc["to"] | static_cast<uint16_t>(0), 10000u);
+    entry.day = localSec > 0 ? static_cast<int32_t>(localSec / 86400) : 0;
+    visit(entry, ctx);
+  }
+
+  file.close();
+  return !ioError;
 }

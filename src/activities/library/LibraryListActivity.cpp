@@ -3,6 +3,7 @@
 #include <BoardConfig.h>
 #include <FreeInkUIIcon.h>
 #include <GfxRenderer.h>
+#include <HalGPIO.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <LibraryBuilder.h>
@@ -46,6 +47,13 @@ constexpr int TITLE_TAB = 1;
 constexpr int AUTHOR_TAB = 2;
 constexpr int SERIES_TAB = 3;
 constexpr int TAB_SLOTS = SERIES_TAB + 1;
+
+constexpr StrId TAB_LABEL_IDS[TAB_SLOTS] = {
+    StrId::STR_LIBRARY_TAB_RECENT,
+    StrId::STR_LIBRARY_TAB_TITLE,
+    StrId::STR_LIBRARY_TAB_AUTHOR,
+    StrId::STR_LIBRARY_TAB_SERIES,
+};
 
 constexpr bool isDescending(const library::SortOrder order) {
   return order == library::SortOrder::RecentDesc || order == library::SortOrder::TitleDesc ||
@@ -95,7 +103,8 @@ void LibraryListActivity::onEnter() {
   app.on(ACTION_SEARCH, &LibraryListActivity::searchActionTrampoline, this);
   app.on(ACTION_TOGGLE_VIEW, &LibraryListActivity::toggleViewActionTrampoline, this);
   app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
-  coverCache.begin();
+  // Cross-page PSRAM LRU cover cache (48 covers = 8 full portrait pages, ~220 KB PSRAM).
+  coverCache.beginLru(48);
   clearCoverSlots();
   coverUnavailable.clear();
 
@@ -119,8 +128,13 @@ void LibraryListActivity::onEnter() {
     LOG_ERR("LIB", "index was built without duplicate detection");
   }
   resolvePinned();
+  tabBarGearFocused = false;
   if (initialOpenSeries && !degraded) {
+    rebuildVisibleTabs(static_cast<uint8_t>(1u << SERIES_TAB));
     applyTab(SERIES_TAB, false);
+  } else {
+    rebuildVisibleTabs();
+    if (!isTabVisible(activeTabIndex)) applyTab(visibleTabIds[0], false);
   }
 
   // Entered while Confirm was still held (typical when launched from the home
@@ -131,6 +145,14 @@ void LibraryListActivity::onEnter() {
 
 void LibraryListActivity::onExit() {
   index.close();
+  if (tabVisibilityPopup.isActive()) {
+    const uint8_t mask = library_tabs::sanitize(tabVisibilityPopup.mask());
+    if (mask != SETTINGS.libraryVisibleTabs) {
+      SETTINGS.libraryVisibleTabs = mask;
+      if (!SETTINGS.saveToFile()) LOG_ERR("LIB", "cannot save visible tabs");
+    }
+    tabVisibilityPopup.dismiss();
+  }
   Activity::onExit();
 }
 
@@ -406,7 +428,11 @@ void LibraryListActivity::promptRemoveRecentBook(const std::string& path, const 
     swallowHeldReleases();
     if (reopenIndex && !index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     if (!result.isCancelled && RECENT_BOOKS.removeByPath(path)) {
-      resolvePinned();
+      {
+        RenderLock lock(*this);
+        clearCoverSlots();
+        resolvePinned();
+      }
       closeRouting();
       auto& nav = activeNav();
       const int count = listCount();
@@ -505,13 +531,39 @@ void LibraryListActivity::openSearch() {
 }
 
 void LibraryListActivity::stepTab(const int direction) {
-  const int next = (activeTab() + (direction > 0 ? 1 : TAB_SLOTS - 1)) % TAB_SLOTS;
-  selectTab(next, false);
+  if (degraded) return;
+  const int slot = slotForTab(activeTabIndex);
+  if (direction > 0) {
+    if (tabBarGearFocused) {
+      tabBarGearFocused = false;
+      selectTab(visibleTabIds[0], false);
+    } else if (slot + 1 >= visibleTabCount) {
+      tabBarGearFocused = true;
+      requestUpdate();
+    } else {
+      selectTab(visibleTabIds[slot + 1], false);
+    }
+  } else {
+    if (tabBarGearFocused) {
+      tabBarGearFocused = false;
+      selectTab(visibleTabIds[visibleTabCount - 1], false);
+    } else if (slot == 0) {
+      tabBarGearFocused = true;
+      requestUpdate();
+    } else {
+      selectTab(visibleTabIds[slot - 1], false);
+    }
+  }
 }
 
 void LibraryListActivity::onTabAction(const int index) {
   app.clearTapFlash();
-  selectTab(index, true);
+  selectTab(tabIdAt(index), true);
+}
+
+void LibraryListActivity::onTabBarTrailingAction() {
+  app.clearTapFlash();
+  openTabPicker(false);
 }
 
 bool LibraryListActivity::seriesActive() const { return activeTabIndex == SERIES_TAB && query.empty(); }
@@ -565,7 +617,8 @@ void LibraryListActivity::applyTab(const int idx, const bool toggleIfActive) {
 #if FREEINK_CAP_TOUCH
   closeSwipeDelete();
 #endif
-  if (idx < 0 || idx >= TAB_SLOTS) return;
+  if (idx < 0 || idx >= TAB_SLOTS || !isTabVisible(idx)) return;
+  tabBarGearFocused = false;
   if (toggleIfActive && idx == activeTab() && idx != SERIES_TAB) descendingTabs ^= static_cast<uint8_t>(1u << idx);
   sortOrder = orderForTab(idx, descendingTabs);
   openSeries = -1;
@@ -596,15 +649,86 @@ void LibraryListActivity::toggleSortDirection() {
   selectTab(activeTab(), true);
 }
 
-int LibraryListActivity::tabCount() const { return TAB_SLOTS; }
+int LibraryListActivity::tabCount() const { return visibleTabCount; }
+
+int LibraryListActivity::tabIdAt(const int slot) const {
+  if (slot < 0 || slot >= visibleTabCount) return RECENT_TAB;
+  return visibleTabIds[slot];
+}
 
 int LibraryListActivity::activeTab() const { return activeTabIndex; }
 
-const char* LibraryListActivity::tabLabel(const int idx) const { return tabLabelFor(idx); }
+const char* LibraryListActivity::tabLabel(const int idx) const { return tabLabelFor(tabIdAt(idx)); }
 
 fui::TabIndicator LibraryListActivity::tabIndicator(const int idx) const {
-  if (idx != activeTab() || idx == SERIES_TAB) return fui::TabIndicator::None;
+  const int id = tabIdAt(idx);
+  if (id != activeTab() || id == SERIES_TAB) return fui::TabIndicator::None;
   return isDescending(sortOrder) ? fui::TabIndicator::Down : fui::TabIndicator::Up;
+}
+
+fui::BitmapRef LibraryListActivity::tabBarTrailingIcon() const { return fui::bitmapFromIcon(icon_settings_32); }
+
+bool LibraryListActivity::tabBarTrailingFocused() const { return tabsFocused() && tabBarGearFocused; }
+
+bool LibraryListActivity::tabBarCompactText() const {
+  return visibleTabCount >= 4 && renderer.getScreenWidth() < 600;
+}
+
+void LibraryListActivity::rebuildVisibleTabs(const uint8_t extraMask) {
+  const uint8_t mask = library_tabs::sanitize(static_cast<uint8_t>(SETTINGS.libraryVisibleTabs | extraMask));
+  visibleTabCount = static_cast<uint8_t>(library_tabs::visibleIds(mask, visibleTabIds));
+}
+
+bool LibraryListActivity::isTabVisible(const int tabId) const {
+  for (int i = 0; i < visibleTabCount; i++) {
+    if (visibleTabIds[i] == tabId) return true;
+  }
+  return false;
+}
+
+int LibraryListActivity::slotForTab(const int tabId) const {
+  for (int i = 0; i < visibleTabCount; i++) {
+    if (visibleTabIds[i] == tabId) return i;
+  }
+  return 0;
+}
+
+void LibraryListActivity::openTabPicker(const bool fromGearButton) {
+  if (degraded || tabVisibilityPopup.isActive()) return;
+  tabBarGearFocused = false;
+  tabVisibilityPopup.show(SETTINGS.libraryVisibleTabs, TAB_LABEL_IDS, TAB_SLOTS, 0,
+                          [this, fromGearButton](const uint8_t mask) {
+                            swallowHeldReleases();
+                            applyVisibleTabs(mask);
+                            if (fromGearButton && !degraded && tabsFocused()) {
+                              tabBarGearFocused = true;
+                            }
+                            requestUpdate();
+                          });
+  requestUpdate();
+}
+
+void LibraryListActivity::applyVisibleTabs(const uint8_t mask) {
+  {
+    RenderLock lock(*this);
+    const uint8_t sanitized = library_tabs::sanitize(mask);
+    if (sanitized != SETTINGS.libraryVisibleTabs) {
+      SETTINGS.libraryVisibleTabs = sanitized;
+      const bool reopen = index.isOpen();
+      if (reopen) index.close();
+      if (!SETTINGS.saveToFile()) LOG_ERR("LIB", "cannot save visible tabs");
+      if (reopen && !index.open(library::libraryIndexPath())) {
+        LOG_ERR("LIB", "cannot reopen library index after saving visible tabs");
+        tabBarGearFocused = false;
+      }
+    }
+    const int previousActive = activeTabIndex;
+    rebuildVisibleTabs();
+    if (!isTabVisible(previousActive)) {
+      applyTab(visibleTabIds[0], false);
+    }
+  }
+  requestUpdate();
 }
 
 int LibraryListActivity::bookRowCount() const {
@@ -735,6 +859,7 @@ void LibraryListActivity::restoreExpandedList() {
 // array is allocated once with the exact upper bound and fails back to an
 // explicit message rather than letting vector growth abort the firmware.
 void LibraryListActivity::applyFilter() {
+  clearCoverSlots();
   groupsCollapsed = false;
   groupCount = 0;
   filtered.reset();
@@ -824,8 +949,8 @@ bool LibraryListActivity::coverViewActive() const {
 }
 
 void LibraryListActivity::clearCoverSlots() {
-  coverCache.invalidate();
   for (auto& slot : coverSlots) {
+    slot.entryIndex = -1;
     slot.path.clear();
     slot.label.clear();
     slot.pattern.clear();
@@ -884,6 +1009,10 @@ bool LibraryListActivity::rowTextFor(const int entry, std::string& title, std::s
 }
 
 bool LibraryListActivity::handleCustomInput() {
+  if (gpio.rawInputActive() || gpio.wasAnyPressed() || gpio.wasTouchActivity()) {
+    coverGenInterrupt.store(true);
+  }
+  if (tabVisibilityPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return true;
   if (optionPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return true;
 
   if (lockNextConfirmRelease && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
@@ -913,6 +1042,7 @@ bool LibraryListActivity::handleCustomInput() {
 }
 
 bool LibraryListActivity::handleButtons() {
+  if (!tabsFocused()) tabBarGearFocused = false;
   const int count = listCount();
 
   // Every hold action fires at the threshold, mid-hold, including the ones
@@ -922,7 +1052,7 @@ bool LibraryListActivity::handleButtons() {
   // the freshly opened confirmation and select its default.
   if (mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, LONG_PRESS_MS)) {
     if (tabsFocused()) {
-      if (!degraded) toggleSortDirection();
+      if (!degraded && !tabBarGearFocused) toggleSortDirection();
     } else if (isRecentSort(sortOrder)) {
       showRecentBookOptions(selectedEntry());
     } else if (deleteEligible()) {
@@ -942,7 +1072,11 @@ bool LibraryListActivity::handleButtons() {
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     if (tabsFocused()) {
-      stepTab(1);
+      if (tabBarGearFocused) {
+        openTabPicker(true);
+      } else {
+        stepTab(1);
+      }
       return true;
     }
     if (count > 0) activateIndex(selectedEntry());
@@ -1219,10 +1353,9 @@ bool LibraryListActivity::resolveCoverEntry(const int entry, std::string& path, 
     label += countBuf;
     const uint16_t ord = catalog.ordinalAt(entry, 0);
     library::ClixRecord record{};
-    if (ord != 0xFFFF && index.isOpen() && index.readRecord(ord, record)) {
-      index.readPath(record, path);
+    if (ord != 0xFFFF && index.isOpen() && index.readRecord(ord, record) && index.readPath(record, path)) {
+      pattern = bookthumb::pathPatternFast(path, record.fileSize, record.modificationTime);
     }
-    if (!path.empty()) pattern = bookthumb::pathPattern(path);
     return true;
   }
 
@@ -1235,9 +1368,21 @@ bool LibraryListActivity::resolveCoverEntry(const int entry, std::string& path, 
     return true;
   }
 
+  // Single CLIX record read for title + path + (fileSize, modificationTime)
+  // so Cover View never opens the .epub file just to derive its cache path.
   std::string title;
-  std::string author;
-  if (!rowTextFor(entry, title, author)) return false;
+  if (index.isOpen()) {
+    const uint16_t ord = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+    library::ClixRecord record{};
+    if (ord != 0xFFFF && index.readRecord(ord, record)) {
+      if (!index.readTitle(record, title) || title.empty()) index.readName(record, title);
+      if (index.readPath(record, path) && !path.empty()) {
+        pattern = bookthumb::pathPatternFast(path, record.fileSize, record.modificationTime);
+      }
+    }
+  }
+  if (title.empty()) title = tr(STR_LIBRARY_UNKNOWN_TITLE);
+
   if (seriesActive() && openSeries >= 0) {
     const auto rank = catalog.rankAt(openSeries, entry);
     if (rank.has_value()) {
@@ -1250,15 +1395,6 @@ bool LibraryListActivity::resolveCoverEntry(const int entry, std::string& path, 
   } else {
     label = std::move(title);
   }
-
-  if (index.isOpen()) {
-    const uint16_t ord = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
-    library::ClixRecord record{};
-    if (ord != 0xFFFF && index.readRecord(ord, record)) {
-      index.readPath(record, path);
-    }
-  }
-  if (!path.empty()) pattern = bookthumb::pathPattern(path);
   return true;
 }
 
@@ -1271,7 +1407,7 @@ bool LibraryListActivity::paintGridCover(fui::DrawTarget& target, const fui::Rec
   const auto& slot = coverSlots[slotIndex];
   if (slot.state != CoverSlot::State::Ready || slot.pattern.empty() || gridThumbHeight <= 0) return false;
   const std::string thumbPath = bookthumb::thumbPathFor(slot.pattern, gridThumbHeight);
-  return !thumbPath.empty() && coverCache.paint(rect, slotIndex, thumbPath);
+  return !thumbPath.empty() && coverCache.paintByPath(rect, thumbPath);
 }
 
 void LibraryListActivity::buildGrid(UiScreen& screen) {
@@ -1335,7 +1471,7 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
     auto& slot = coverSlots[i];
     if (static_cast<int>(i) >= drawn) {
       if (slot.state != CoverSlot::State::Empty) {
-        coverCache.invalidate(i);
+        slot.entryIndex = -1;
         slot.path.clear();
         slot.label.clear();
         slot.pattern.clear();
@@ -1344,25 +1480,40 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
       continue;
     }
 
+    const int entry = top + static_cast<int>(i);
+    if (slot.entryIndex == entry && slot.state != CoverSlot::State::Empty) {
+      continue;
+    }
+
     std::string path, label, pattern;
-    resolveCoverEntry(top + static_cast<int>(i), path, label, pattern);
-    if (slot.path != path || slot.pattern != pattern) {
-      coverCache.invalidate(i);
+    resolveCoverEntry(entry, path, label, pattern);
+    slot.entryIndex = entry;
+    slot.label = std::move(label);
+    if (slot.path != path || slot.pattern != pattern || slot.state == CoverSlot::State::Empty) {
       slot.path = std::move(path);
       slot.pattern = std::move(pattern);
       if (slot.path.empty() || slot.pattern.empty() || coverUnavailable.count(slot.path) > 0) {
         slot.state = CoverSlot::State::None;
-      } else if (bookthumb::isReady(slot.pattern, gridThumbHeight)) {
-        slot.state = CoverSlot::State::Ready;
       } else {
-        slot.state = CoverSlot::State::Pending;
+        const std::string thumbPath = bookthumb::thumbPathFor(slot.pattern, gridThumbHeight);
+        if (coverCache.hasCachedPath(thumbPath)) {
+          slot.state = CoverSlot::State::Ready;
+        } else {
+          switch (bookthumb::probe(slot.pattern, gridThumbHeight)) {
+            case bookthumb::Probe::Ready:
+              slot.state = CoverSlot::State::Ready;
+              break;
+            case bookthumb::Probe::NoCover:
+              slot.state = CoverSlot::State::None;
+              if (coverUnavailable.size() < 512) coverUnavailable.insert(slot.path);
+              break;
+            case bookthumb::Probe::Missing:
+              slot.state = CoverSlot::State::Pending;
+              break;
+          }
+        }
       }
-    } else if (slot.state == CoverSlot::State::Pending && !slot.pattern.empty() &&
-               bookthumb::isReady(slot.pattern, gridThumbHeight)) {
-      coverCache.invalidate(i);
-      slot.state = CoverSlot::State::Ready;
     }
-    slot.label = std::move(label);
   }
 
   grid.count = static_cast<uint16_t>(count);
@@ -1404,43 +1555,40 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
   nav.drawnCount = count;
 }
 
-void LibraryListActivity::generateNextPendingCover() {
+void LibraryListActivity::generatePendingCovers() {
   // Called from render() while the render task already holds RenderLock.
-  // Never reacquire RenderLock here (non-recursive mutex) and never unlock it
-  // (ActivityManager could destroy this activity). Process at most ONE pending
-  // cover per render pass so Back, page turns, and book opens stay responsive.
+  // Never reacquire or unlock RenderLock here. Batch all pending covers on the
+  // current page into ONE repaint instead of 6 separate e-ink refreshes, while
+  // aborting immediately if user input arrives between books.
   if (!coverViewActive() || gridThumbHeight <= 0 || !index.isOpen()) return;
 
+  bool anyReady = false;
+  bool interrupted = false;
   for (size_t i = 0; i < MAX_GRID_SLOTS; ++i) {
     auto& slot = coverSlots[i];
     if (slot.state != CoverSlot::State::Pending || slot.path.empty()) continue;
 
-    if (bookthumb::isReady(slot.pattern, gridThumbHeight)) {
-      slot.state = CoverSlot::State::Ready;
-      coverCache.invalidate(i);
-      requestUpdate();
-      return;
+    if (coverGenInterrupt.load() || gridPageDelta.load() != 0 || gpio.rawInputActive() || gpio.wasAnyPressed() ||
+        gpio.wasTouchActivity()) {
+      interrupted = true;
+      break;
     }
 
-    const bookthumb::Result res = bookthumb::generate(slot.path, gridThumbHeight);
+    std::string generatedPattern;
+    const bookthumb::Result res = bookthumb::generate(slot.path, gridThumbHeight, &generatedPattern);
     if (res == bookthumb::Result::Ready) {
+      if (!generatedPattern.empty()) slot.pattern = std::move(generatedPattern);
       slot.state = CoverSlot::State::Ready;
-      coverCache.invalidate(i);
-      requestUpdate();
-      return;
+      anyReady = true;
+    } else {
+      slot.state = CoverSlot::State::None;
+      if (coverUnavailable.size() < 512) coverUnavailable.insert(slot.path);
     }
+    delay(1);
+  }
 
-    slot.state = CoverSlot::State::None;
-    if (coverUnavailable.size() < 512) coverUnavailable.insert(slot.path);
-
-    // Only request another pass if another slot on this page still needs generation.
-    for (size_t j = i + 1; j < MAX_GRID_SLOTS; ++j) {
-      if (coverSlots[j].state == CoverSlot::State::Pending && !coverSlots[j].path.empty()) {
-        requestUpdate();
-        break;
-      }
-    }
-    return;
+  if (anyReady || interrupted) {
+    requestUpdate();
   }
 }
 
@@ -1476,7 +1624,7 @@ const char* LibraryListActivity::headerTitle() const {
 void LibraryListActivity::drawHoldHelp() const {
   if (mappedInput.hasTouch() || showingGroups()) return;
   const char* help = nullptr;
-  if (tabsFocused() && !degraded && activeTabIndex != SERIES_TAB)
+  if (tabsFocused() && !degraded && !tabBarGearFocused && activeTabIndex != SERIES_TAB)
     help = tr(STR_LIBRARY_HOLD_SORT);
   else if (!tabsFocused() && isRecentSort(sortOrder) && listCount() > 0)
     help = tr(STR_LIBRARY_HOLD_OPTIONS);  // recent rows: hold opens the row menu
@@ -1498,9 +1646,11 @@ void LibraryListActivity::drawHoldHelp() const {
 // OptionPopup is a self-contained modal: it owns the whole frame (hints
 // included) whenever it is up, mirroring the FileBrowser pattern.
 void LibraryListActivity::render(RenderLock&& lock) {
+  coverGenInterrupt.store(false);
+  if (tabVisibilityPopup.processRender(renderer, mappedInput)) return;
   if (optionPopup.processRender(renderer, mappedInput)) return;
   UiTabListActivity::render(std::move(lock));
-  generateNextPendingCover();
+  generatePendingCovers();
 }
 
 void LibraryListActivity::drawFooter() {
@@ -1511,7 +1661,8 @@ void LibraryListActivity::drawFooter() {
   const char* backLabel = backGoesHome ? tr(STR_HOME) : tr(STR_BACK);
   const char* confirmLabel = showingGroups() ? tr(STR_SELECT) : tr(STR_OPEN);
   const bool canSearch = tabsFocused() && !degraded;
-  const auto labels = mappedInput.mapLabels(backLabel, tabsFocused() ? tr(STR_TOGGLE) : confirmLabel,
+  const char* tabConfirm = tabBarGearFocused ? tr(STR_SELECT) : tr(STR_TOGGLE);
+  const auto labels = mappedInput.mapLabels(backLabel, tabsFocused() ? tabConfirm : confirmLabel,
                                             canSearch ? tr(STR_SEARCH) : tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }

@@ -68,4 +68,21 @@ TEST_F(BookThumbTest, XtcRoutesThroughLoadAndGenerateThumb) {
   EXPECT_EQ(g_fakeThumb.xtcGenerateCalls, 1);
 }
 
+TEST_F(BookThumbTest, FastPatternAndProbeDetectReadyMissingAndSentinel) {
+  const std::string epubPat = bookthumb::pathPatternFast("/books/dune.epub", 123456u, 987654u);
+  EXPECT_NE(epubPat.find("_123456_987654/thumb_[HEIGHT].bmp"), std::string::npos);
+
+  const std::string xtcPat = bookthumb::pathPatternFast("/books/manga.xtc", 555u, 666u);
+  EXPECT_NE(xtcPat.find("/.crosspoint/xtc_"), std::string::npos);
+
+  EXPECT_EQ(bookthumb::probe(epubPat, 220), bookthumb::Probe::Missing);
+
+  const std::string resolved = bookthumb::thumbPathFor(epubPat, 220);
+  g_fakeThumb.files[resolved + ".ncv2"] = "";
+  EXPECT_EQ(bookthumb::probe(epubPat, 220), bookthumb::Probe::NoCover);
+
+  g_fakeThumb.files[resolved] = "BMPDATA";
+  EXPECT_EQ(bookthumb::probe(epubPat, 220), bookthumb::Probe::Ready);
+}
+
 }  // namespace
