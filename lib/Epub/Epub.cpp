@@ -195,7 +195,19 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
     while (pos < html.size() && found.empty()) {
       const size_t lt = html.find('<', pos);
       if (lt == std::string_view::npos) break;
-      const size_t gt = html.find('>', lt + 1);
+      size_t gt = std::string_view::npos;
+      char inQuote = 0;
+      for (size_t k = lt + 1; k < html.size(); ++k) {
+        const char ch = html[k];
+        if (inQuote != 0) {
+          if (ch == inQuote) inQuote = 0;
+        } else if (ch == '"' || ch == '\'') {
+          inQuote = ch;
+        } else if (ch == '>') {
+          gt = k;
+          break;
+        }
+      }
       if (gt == std::string_view::npos) break;
       pos = gt + 1;
 
