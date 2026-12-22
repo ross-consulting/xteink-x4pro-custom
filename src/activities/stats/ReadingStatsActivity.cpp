@@ -1,50 +1,50 @@
 #include "ReadingStatsActivity.h"
 
 #include <GfxRenderer.h>
+#include <I18n.h>
 #include <Logging.h>
+
+#include <algorithm>
+#include <cinttypes>
+#include <cstdio>
 
 namespace fui = freeink::ui;
 
 namespace {
-constexpr int MAX_TITLE_BYTES = 60;
-constexpr int MAX_AUTHOR_BYTES = 40;
-
-void formatSeconds(uint64_t seconds, char* out, size_t size) {
-  uint32_t hours = static_cast<uint32_t>(seconds / 3600);
-  uint32_t mins = static_cast<uint32_t>((seconds % 3600) / 60);
-  snprintf(out, size, "%u:%02lu", hours, mins);
+void formatSeconds(const uint64_t seconds, char* out, const size_t size) {
+  const unsigned long long hours = static_cast<unsigned long long>(seconds / 3600);
+  const unsigned mins = static_cast<unsigned>((seconds % 3600) / 60);
+  snprintf(out, size, "%llu:%02u", hours, mins);
 }
 
-std::string truncateString(const std::string& str, size_t maxLen) {
-  if (str.length() <= maxLen) return str;
-  return str.substr(0, maxLen - 3) + "...";
+std::string fallbackTitleForPath(const std::string& path) {
+  const size_t slash = path.find_last_of('/');
+  std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
+  const size_t dot = name.find_last_of('.');
+  if (dot != std::string::npos && dot > 0) name.resize(dot);
+  return name;
 }
 }  // namespace
 
 ReadingStatsActivity::ReadingStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : UiListActivity("Reading Stats", renderer, mappedInput) {}
 
-const char* ReadingStatsActivity::headerTitle() const { return "Reading Stats"; }
+const char* ReadingStatsActivity::headerTitle() const { return tr(STR_READING_STATS); }
 
-int ReadingStatsActivity::listCount() const {
-  return static_cast<int>(rows.size());
-}
+int ReadingStatsActivity::listCount() const { return static_cast<int>(rows.size()); }
 
 void ReadingStatsActivity::onEnter() {
   const auto& stats = BOOK_STATS.getStats();
+  const StatTotals total = BOOK_STATS.totals();
   rows.clear();
   rowLabels.clear();
   rowValues.clear();
   rowLabels.reserve(stats.size() + 1);
   rowValues.reserve(stats.size() + 1);
 
-  uint64_t totalPages = 0;
-  uint64_t totalTime = 0;
   std::vector<const BookStat*> sorted;
   sorted.reserve(stats.size());
   for (const auto& book : stats) {
-    totalPages += book.pagesRead;
-    totalTime += book.activeSeconds;
     sorted.push_back(&book);
   }
   std::stable_sort(sorted.begin(), sorted.end(), [](const BookStat* a, const BookStat* b) {
@@ -52,16 +52,25 @@ void ReadingStatsActivity::onEnter() {
   });
 
   char elapsed[32];
-  formatSeconds(totalTime, elapsed, sizeof(elapsed));
-  rowLabels.emplace_back("Overall");
-  rowValues.push_back(std::to_string(BOOK_STATS.getCompletedCount()) + " completed, " +
-                      std::to_string(totalPages) + " pages, " + elapsed);
+  char valueBuf[128];
+  formatSeconds(total.seconds, elapsed, sizeof(elapsed));
+  snprintf(valueBuf, sizeof(valueBuf), "%" PRIu32 " %s, %" PRIu64 " %s, %s", total.completed, tr(STR_STATS_COMPLETED),
+           total.pages, tr(STR_STATS_PAGES), elapsed);
+  rowLabels.emplace_back(tr(STR_STATS_OVERALL));
+  rowValues.emplace_back(valueBuf);
+
   for (const auto* book : sorted) {
     formatSeconds(book->activeSeconds, elapsed, sizeof(elapsed));
-    rowLabels.push_back(book->title);
-    rowValues.push_back(std::to_string(book->pagesRead) + " pages, " + elapsed +
-                        (book->completed ? ", completed" : ""));
+    if (book->completed) {
+      snprintf(valueBuf, sizeof(valueBuf), "%" PRIu32 " %s, %s, %s", book->pagesRead, tr(STR_STATS_PAGES), elapsed,
+               tr(STR_STATS_COMPLETED));
+    } else {
+      snprintf(valueBuf, sizeof(valueBuf), "%" PRIu32 " %s, %s", book->pagesRead, tr(STR_STATS_PAGES), elapsed);
+    }
+    rowLabels.push_back(book->title.empty() ? fallbackTitleForPath(book->path) : book->title);
+    rowValues.emplace_back(valueBuf);
   }
+
   rows.resize(rowLabels.size());
   for (size_t i = 0; i < rows.size(); ++i) {
     rows[i].label = rowLabels[i].c_str();
@@ -70,9 +79,7 @@ void ReadingStatsActivity::onEnter() {
   UiListActivity::onEnter();
 }
 
-void ReadingStatsActivity::activateIndex(int index) {
-  // No flash - informational only
-}
+void ReadingStatsActivity::activateIndex(int /*index*/) {}
 
 void ReadingStatsActivity::buildScreen(UiScreen& screen) {
   const auto& metrics = UITheme::getInstance().getMetrics();
@@ -80,7 +87,6 @@ void ReadingStatsActivity::buildScreen(UiScreen& screen) {
                                                 static_cast<int16_t>(metrics.buttonHintsHeight), 0});
 
   fui::ListProps props;
-  // Keep ListItem pointers stable by using member-owned rows with reserved capacity
   props.items = rows.data();
   props.count = static_cast<int>(rows.size());
   props.action = ACTION_ROW;

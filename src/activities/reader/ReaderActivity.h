@@ -23,8 +23,13 @@ class ReaderActivity : public Activity {
   std::atomic<bool> pageRendered{false};
   bool bookRemembered = false;
   std::atomic<uint32_t> pagesRead{0};  // Count successful non-skip forward turns
+  std::atomic<bool> reachedEnd{false};  // Track if user reached end of book
   void markPageRendered() { pageRendered.store(true, std::memory_order_release); }
   void rememberBookOnceRendered();
+
+protected:
+  /** Called while holding the render lock; subclasses should call this instead of notePageTurn. */
+  void noteTurnLocked(bool forward, bool succeeded, uint32_t pages = 1);
 
   explicit ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                           std::string bookPath, bool allowFastInitialRefresh);

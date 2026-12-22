@@ -112,6 +112,17 @@ TEST(ReaderSession, RequiresTenSecondsAndTrustedStart) {
   EXPECT_GT(session.endTime(), session.startTime());
 }
 
+TEST(ReaderSession, ActiveSecondsAccumulatesWithoutWallClock) {
+  ReaderSession session;
+  anchor(session, 1000, 0, 1000);
+  turnAndRender(session, true, true, 7000, 0, 1100);
+  turnAndRender(session, true, true, 13000, 0, 1200);
+
+  EXPECT_EQ(session.activeSeconds(), 12u);
+  EXPECT_EQ(session.durationSeconds(), 0u);
+  EXPECT_FALSE(session.isEmitWorthy());
+}
+
 TEST(ReaderSession, ResetClearsSummaryAnchorAndPendingTurn) {
   ReaderSession session;
   anchor(session, 1000, 100, 1000);

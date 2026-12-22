@@ -6,6 +6,7 @@
 #include <LibraryBuilder.h>
 #include <Logging.h>
 
+#include "BookStatsStore.h"
 #include "ClippingStore.h"
 #include "ProtectedPaths.h"
 #include "util/BookCacheUtils.h"
@@ -568,6 +569,7 @@ void WebDAVHandler::handleMove(WebServer& s) {
   const bool success = ClippingStore::moveBook(srcPath.c_str(), dstPath.c_str());
 
   if (success) {
+    BOOK_STATS.updatePath(srcPath.c_str(), dstPath.c_str());
     if (!dstExists) sleepImageChanged(dstPath.c_str());
     s.send(dstExists ? 204 : 201);
   } else {

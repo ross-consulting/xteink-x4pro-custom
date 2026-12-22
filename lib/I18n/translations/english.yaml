@@ -696,3 +696,8 @@ STR_TAPS_AND_GESTURES: "Taps and gestures"
 STR_PAGE_TURN_LONG_PRESS: "Page turn long press"
 
 STR_POWER_DOUBLE_CLICK: "Double click"
+
+STR_STATS_OVERALL: "Overall"
+STR_STATS_COMPLETED: "completed"
+STR_STATS_PAGES: "pages"
+STR_STATS_NO_DATA: "No reading stats yet"

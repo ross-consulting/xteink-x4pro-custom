@@ -33,6 +33,7 @@
 #include "ChapterBuildGate.h"
 #include "ClipSelectionActivity.h"
 #include "ClippingStore.h"
+#include "BookStatsStore.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "DictionaryWordSelectActivity.h"
@@ -219,6 +220,7 @@ void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string&
   }
 
   RECENT_BOOKS.updatePath(srcPath, dstPath, oldCachePath, cacheMoved ? newCachePath : oldCachePath);
+  BOOK_STATS.updatePath(srcPath, dstPath);
   syncEngine::sleepBookMoved(srcPath, dstPath);
   if (APP_STATE.openEpubPath == srcPath) {
     APP_STATE.openEpubPath = dstPath;
@@ -1110,13 +1112,14 @@ void EpubReaderActivity::loop() {
       queued = turns.now;
       held = turns.held;
     }
-    bool succeeded = false;
+    uint32_t successfulTurns = 0;
     while (queued > 0 && section && !isAtEndOfBook()) {
       if (!pageTurnLocked(forward)) break;
-      succeeded = true;
+      ++successfulTurns;
       --queued;
     }
-    readerSession.noteTurn(forward, succeeded);
+    const bool succeeded = successfulTurns > 0;
+    noteTurnLocked(forward, succeeded, successfulTurns);
     queuedTurnTouch = succeeded && pendingManualTurnTouch;
     pendingManualTurnTouch = false;
     requestUpdate();

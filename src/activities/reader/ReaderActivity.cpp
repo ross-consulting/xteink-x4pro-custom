@@ -52,10 +52,14 @@ void ReaderActivity::applyInitialOrientation() { ReaderUtils::applyOrientation(r
 
 void ReaderActivity::disableFastInitialRefresh() { pagesUntilFullRefresh = 0; }
 
+void ReaderActivity::noteTurnLocked(const bool forward, const bool succeeded, const uint32_t pages) {
+  readerSession.noteTurn(forward, succeeded);
+  if (forward && succeeded && pages > 0) pagesRead.fetch_add(pages, std::memory_order_relaxed);
+}
+
 void ReaderActivity::notePageTurn(const bool forward, const bool succeeded) {
   RenderLock lock(*this);
-  readerSession.noteTurn(forward, succeeded);
-  if (forward && succeeded) pagesRead.fetch_add(1, std::memory_order_relaxed);
+  noteTurnLocked(forward, succeeded, 1);
 }
 
 void ReaderActivity::onEnter() {
@@ -139,18 +143,13 @@ void ReaderActivity::onExit() {
 void ReaderActivity::prepareForSleep() { flushReaderSession(); }
 
 void ReaderActivity::flushReaderSession() {
-  // Stats tracking: capture pages and duration before reset or early return
+  // Stats tracking: capture pages, offline-safe active time, and completion before reset or early return
   const auto pages = pagesRead.exchange(0, std::memory_order_relaxed);
-  const auto seconds = readerSession.durationSeconds();
-  const bool completed = isAtEndOfBook();
+  const auto seconds = readerSession.activeSeconds();
+  const bool completed = isAtEndOfBook() || reachedEnd.exchange(false, std::memory_order_relaxed);
   if (pages || seconds || completed) {
-    if (BOOK_STATS.findBook(bookPath)) {
-      if (pages || seconds) BOOK_STATS.updateStat(bookPath, pages, seconds);
-    } else {
-      BOOK_STATS.addStat(bookPath, getBookTitle(), getBookAuthor(), "", std::nullopt, pages, seconds,
-                         readerSession.startTime());
-    }
-    if (completed && !BOOK_STATS.isCompleted(bookPath)) BOOK_STATS.markCompleted(bookPath);
+    BOOK_STATS.recordSession(bookPath, getBookTitle(), getBookAuthor(), pages, seconds,
+                             readingSessionLog::clockNow(), completed);
   }
 
   if (!readerSession.isEmitWorthy()) {
@@ -278,6 +277,7 @@ void ReaderActivity::loop() {
 
 void ReaderActivity::render(RenderLock&&) {
   if (isAtEndOfBook()) {
+    reachedEnd.store(true, std::memory_order_relaxed);
     if (!endOfBookOptions) {
       endOfBookOptions = makeUniqueNoThrow<EndOfBookOptions>(renderer);
       if (!endOfBookOptions) LOG_ERR("READER", "OOM: EndOfBookOptions");

@@ -1,176 +1,188 @@
 #include "BookStatsStore.h"
 
-#include <ArduinoJson.h>
 #include <Logging.h>
-#include <PersistableStore.h>
-#include <Utf8.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 
 namespace {
 constexpr size_t MAX_TITLE_BYTES = 80;
 constexpr size_t MAX_AUTHOR_BYTES = 80;
-constexpr size_t MAX_SERIES_BYTES = 64;
+
+std::string truncateUtf8(const std::string& s, const size_t maxBytes) {
+  if (s.size() <= maxBytes) return s;
+  size_t len = maxBytes;
+  while (len > 0 && (static_cast<unsigned char>(s[len]) & 0xC0) == 0x80) {
+    --len;
+  }
+  return s.substr(0, len);
+}
 }  // namespace
 
-void BookStatsStore::addStat(const std::string& path, const std::string& title, const std::string& author,
-                              const std::string& series, std::optional<float> seriesIndex, uint32_t pages,
-                              uint64_t seconds, int64_t timestamp) {
-  // Remove existing entry first (to update it with initial data)
-  auto it = std::find_if(stats.begin(), stats.end(),
-    [path](const BookStat& s) { return s.path == path; });
-
-  if (it != stats.end()) {
-    stats.erase(it);
-  }
-
-  // Add new entry
-  BookStat stat;
-  stat.path = path;
-  stat.title = title.substr(0, utf8SafeTruncateBuffer(title.data(), std::min<int>(title.size(), MAX_TITLE_BYTES)));
-  stat.author = author.substr(0, utf8SafeTruncateBuffer(author.data(), std::min<int>(author.size(), MAX_AUTHOR_BYTES)));
-  stat.series = series;
-  if (seriesIndex.has_value()) stat.seriesIndex = seriesIndex.value();
-  stat.pagesRead = pages;
-  stat.activeSeconds = seconds;
-  stat.lastReadTimestamp = timestamp;
-  // completed defaults to false for new entries
-
-  stats.push_back(std::move(stat));
-
-  // Trim to MAX_STATS
-  while (stats.size() > MAX_STATS) {
-    stats.erase(stats.begin());
-  }
-
-  // Save after modification
-  saveToFile();
-}
-
-void BookStatsStore::updateStat(const std::string& path, uint32_t pages, uint64_t seconds) {
-  auto it = std::find_if(stats.begin(), stats.end(),
-    [path](const BookStat& s) { return s.path == path; });
-
-  if (it != stats.end()) {
-    (*it).pagesRead += pages;
-    (*it).activeSeconds += seconds;
-  }
-
-  // Save after modification
-  saveToFile();
-}
-
-void BookStatsStore::markCompleted(const std::string& path) {
-  auto it = std::find_if(stats.begin(), stats.end(),
-    [path](const BookStat& s) { return s.path == path; });
-
-  if (it != stats.end()) {
-    // OR completed so it counts once - set to true only if not already
-    if (!(*it).completed) {
-      (*it).completed = true;
-    }
-  }
-
-  // Save after modification
-  saveToFile();
-}
-
-bool BookStatsStore::removeByPath(const std::string& path) {
-  auto it = std::find_if(stats.begin(), stats.end(),
-    [path](const BookStat& s) { return s.path == path; });
-
-  if (it != stats.end()) {
-    stats.erase(it);
-    // Save after modification
-    saveToFile();
-    return true;
-  }
-  return false;
-}
-
-const BookStat* BookStatsStore::findBook(const std::string& path) const {
-  auto it = std::find_if(stats.begin(), stats.end(),
-    [path](const BookStat& s) { return s.path == path; });
-
-  if (it != stats.end()) {
-    return &*it;
-  }
-  return nullptr;
-}
-
-bool BookStatsStore::isCompleted(const std::string& path) const {
-  auto it = std::find_if(stats.begin(), stats.end(),
-    [path](const BookStat& s) { return s.path == path; });
-
-  if (it != stats.end()) {
-    return (*it).completed;
-  }
-  return false;
-}
-
-int BookStatsStore::getCompletedCount() const {
-  int count = 0;
-  for (const auto& stat : stats) {
-    if (stat.completed) {
-      count++;
-    }
-  }
-  return count;
-}
-
-void BookStatsStore::toJson(JsonDocument& doc) const {
-  JsonArray arr = doc.to<JsonArray>();
-  for (const auto& stat : stats) {
-    JsonObject obj = arr.add<JsonObject>();
-    obj["path"] = stat.path;
-    obj["title"] = stat.title;
-    obj["author"] = stat.author;
-    obj["series"] = stat.series;
-    if (stat.seriesIndex.has_value()) {
-      obj["series_index"] = stat.seriesIndex.value();
-    }
-    obj["pages_read"] = stat.pagesRead;
-    obj["active_seconds"] = stat.activeSeconds;
-    obj["last_read_timestamp"] = stat.lastReadTimestamp;
-    // Backward-compatible: serialize completed as bool, defaults to false for old records
-    obj["completed"] = stat.completed;
-  }
-}
-
-bool BookStatsStore::fromJson(const JsonDocument& doc) {
-  if (!doc.is<JsonArrayConst>()) return false;
-
+void BookStatsStore::clear() {
   stats.clear();
-  JsonArrayConst arr = doc.as<JsonArrayConst>();
-  for (const auto& obj : arr) {
-    if (!obj.is<JsonObjectConst>()) continue;
+  retired = {};
+}
 
-    const char* path = obj["path"] | "";
-    const char* title = obj["title"] | "";
-    const char* author = obj["author"] | "";
-    const char* series = obj["series"] | "";
+void BookStatsStore::recordSession(const std::string& path, const std::string& title, const std::string& author,
+                                   const uint32_t pages, const uint32_t seconds, const int64_t timestamp,
+                                   const bool completed) {
+  if (path.empty() || (pages == 0 && seconds == 0 && !completed)) {
+    return;
+  }
+
+  auto it = std::find_if(stats.begin(), stats.end(), [&path](const BookStat& s) { return s.path == path; });
+  if (it != stats.end()) {
+    it->pagesRead += pages;
+    it->activeSeconds += seconds;
+    it->completed = it->completed || completed;
+    it->lastReadTimestamp = std::max(it->lastReadTimestamp, timestamp);
+    if (!title.empty()) it->title = truncateUtf8(title, MAX_TITLE_BYTES);
+    if (!author.empty()) it->author = truncateUtf8(author, MAX_AUTHOR_BYTES);
+  } else {
+    if (stats.size() >= MAX_STATS) {
+      auto minIt = std::min_element(stats.begin(), stats.end(), [](const BookStat& a, const BookStat& b) {
+        return a.lastReadTimestamp < b.lastReadTimestamp;
+      });
+      if (minIt != stats.end()) {
+        retired.pages += minIt->pagesRead;
+        retired.seconds += minIt->activeSeconds;
+        if (minIt->completed) retired.completed++;
+        stats.erase(minIt);
+      }
+    }
 
     BookStat stat;
     stat.path = path;
-    stat.title = title;
-    stat.author = author;
-    stat.series = series;
-
-    auto idx = obj["series_index"];
-    if (idx && idx.is<double>()) {
-      stat.seriesIndex = static_cast<float>(idx.as<double>());
-    }
-
-    stat.pagesRead = obj["pages_read"] | 0u;
-    stat.activeSeconds = obj["active_seconds"] | 0ull;
-    stat.lastReadTimestamp = obj["last_read_timestamp"] | 0;
-    // Backward-compatible: if completed field missing, defaults to false
-    stat.completed = obj["completed"] | false;
-
+    stat.title = truncateUtf8(title, MAX_TITLE_BYTES);
+    stat.author = truncateUtf8(author, MAX_AUTHOR_BYTES);
+    stat.pagesRead = pages;
+    stat.activeSeconds = seconds;
+    stat.lastReadTimestamp = timestamp;
+    stat.completed = completed;
     stats.push_back(std::move(stat));
   }
 
-  return true;
+  saveToFile();
+}
+
+void BookStatsStore::updatePath(const std::string& oldPath, const std::string& newPath) {
+  if (oldPath.empty() || newPath.empty() || oldPath == newPath) {
+    return;
+  }
+
+  auto oldIt = std::find_if(stats.begin(), stats.end(), [&oldPath](const BookStat& s) { return s.path == oldPath; });
+  if (oldIt == stats.end()) {
+    return;
+  }
+
+  auto newIt = std::find_if(stats.begin(), stats.end(), [&newPath](const BookStat& s) { return s.path == newPath; });
+  if (newIt != stats.end()) {
+    newIt->pagesRead += oldIt->pagesRead;
+    newIt->activeSeconds += oldIt->activeSeconds;
+    newIt->completed = newIt->completed || oldIt->completed;
+    newIt->lastReadTimestamp = std::max(newIt->lastReadTimestamp, oldIt->lastReadTimestamp);
+    if (newIt->title.empty() && !oldIt->title.empty()) newIt->title = oldIt->title;
+    if (newIt->author.empty() && !oldIt->author.empty()) newIt->author = oldIt->author;
+    stats.erase(oldIt);
+  } else {
+    oldIt->path = newPath;
+  }
+
+  saveToFile();
+}
+
+StatTotals BookStatsStore::totals() const {
+  StatTotals total = retired;
+  for (const auto& s : stats) {
+    total.pages += s.pagesRead;
+    total.seconds += s.activeSeconds;
+    if (s.completed) total.completed++;
+  }
+  return total;
+}
+
+void BookStatsStore::toJson(JsonDocument& doc) const {
+  doc["version"] = 1;
+  JsonObject ret = doc["retired"].to<JsonObject>();
+  ret["pages"] = retired.pages;
+  ret["seconds"] = retired.seconds;
+  ret["completed"] = retired.completed;
+
+  JsonArray arr = doc["books"].to<JsonArray>();
+  for (const auto& s : stats) {
+    JsonObject obj = arr.add<JsonObject>();
+    obj["path"] = s.path;
+    obj["title"] = s.title;
+    obj["author"] = s.author;
+    obj["pages_read"] = s.pagesRead;
+    obj["active_seconds"] = s.activeSeconds;
+    obj["last_read_timestamp"] = s.lastReadTimestamp;
+    obj["completed"] = s.completed;
+  }
+}
+
+bool BookStatsStore::fromJson(JsonVariantConst doc) {
+  if (doc.is<JsonObjectConst>()) {
+    JsonObjectConst obj = doc.as<JsonObjectConst>();
+    const int version = obj["version"] | 0;
+    if (version != 1) return false;
+    JsonVariantConst booksVar = obj["books"];
+    if (!booksVar.is<JsonArrayConst>()) return false;
+
+    stats.clear();
+    retired = {};
+
+    JsonObjectConst ret = obj["retired"].as<JsonObjectConst>();
+    if (!ret.isNull()) {
+      retired.pages = ret["pages"] | 0ull;
+      retired.seconds = ret["seconds"] | 0ull;
+      retired.completed = ret["completed"] | 0u;
+    }
+
+    JsonArrayConst arr = booksVar.as<JsonArrayConst>();
+    stats.reserve(std::min<size_t>(arr.size(), MAX_STATS));
+    for (JsonObjectConst item : arr) {
+      const char* path = item["path"] | "";
+      if (path[0] == '\0') continue;
+      if (stats.size() >= MAX_STATS) break;
+
+      BookStat stat;
+      stat.path = path;
+      stat.title = truncateUtf8(item["title"] | "", MAX_TITLE_BYTES);
+      stat.author = truncateUtf8(item["author"] | "", MAX_AUTHOR_BYTES);
+      stat.pagesRead = item["pages_read"] | 0u;
+      stat.activeSeconds = item["active_seconds"] | 0ull;
+      stat.lastReadTimestamp = item["last_read_timestamp"] | static_cast<int64_t>(0);
+      stat.completed = item["completed"] | false;
+      stats.push_back(std::move(stat));
+    }
+    return true;
+  }
+
+  if (doc.is<JsonArrayConst>()) {
+    stats.clear();
+    retired = {};
+    JsonArrayConst arr = doc.as<JsonArrayConst>();
+    stats.reserve(std::min<size_t>(arr.size(), MAX_STATS));
+    for (JsonObjectConst item : arr) {
+      const char* path = item["path"] | "";
+      if (path[0] == '\0') continue;
+      if (stats.size() >= MAX_STATS) break;
+
+      BookStat stat;
+      stat.path = path;
+      stat.title = truncateUtf8(item["title"] | "", MAX_TITLE_BYTES);
+      stat.author = truncateUtf8(item["author"] | "", MAX_AUTHOR_BYTES);
+      stat.pagesRead = item["pages_read"] | 0u;
+      stat.activeSeconds = item["active_seconds"] | 0ull;
+      stat.lastReadTimestamp = item["last_read_timestamp"] | static_cast<int64_t>(0);
+      stat.completed = item["completed"] | false;
+      stats.push_back(std::move(stat));
+    }
+    requestResave();
+    return true;
+  }
+
+  return false;
 }

@@ -1,24 +1,27 @@
 #pragma once
 
 #include <ArduinoJson.h>
+#include <PersistableStore.h>
+
 #include <cstdint>
 #include <string>
 #include <vector>
-#include <optional>
 
 struct BookStat {
   std::string path;
   std::string title;
   std::string author;
-  std::string series;
-  std::optional<float> seriesIndex;
   uint32_t pagesRead = 0;
   uint64_t activeSeconds = 0;
   int64_t lastReadTimestamp = 0;
-  bool completed = false;  // New: track if book is finished
+  bool completed = false;
 };
 
-#include <PersistableStore.h>
+struct StatTotals {
+  uint64_t pages = 0;
+  uint64_t seconds = 0;
+  uint32_t completed = 0;
+};
 
 class BookStatsStore : public PersistableStore<BookStatsStore> {
  public:
@@ -27,6 +30,7 @@ class BookStatsStore : public PersistableStore<BookStatsStore> {
 
  private:
   std::vector<BookStat> stats;
+  StatTotals retired{};
 
   BookStatsStore() = default;
   ~BookStatsStore() = default;
@@ -36,39 +40,22 @@ class BookStatsStore : public PersistableStore<BookStatsStore> {
  public:
   static const char* getFilePath() { return FILE_PATH; }
 
-  // Add or update a book's stats (initial record)
-  void addStat(const std::string& path, const std::string& title, const std::string& author,
-               const std::string& series, std::optional<float> seriesIndex, uint32_t pages,
-               uint64_t seconds, int64_t timestamp);
+  void clear();
 
-  // Add time/pages to an existing book's stats (incremental)
-  void updateStat(const std::string& path, uint32_t pages, uint64_t seconds);
+  // Upsert a reading session by path and save once. Ignores empty sessions.
+  void recordSession(const std::string& path, const std::string& title, const std::string& author, uint32_t pages,
+                     uint32_t seconds, int64_t timestamp, bool completed);
 
-  // Mark a book as completed (sets completed=true if not already)
-  void markCompleted(const std::string& path);
+  // Rename or merge stats when a book moves to a new path.
+  void updatePath(const std::string& oldPath, const std::string& newPath);
 
-  // Remove a book's stats (when finished/read)
-  bool removeByPath(const std::string& path);
+  // Overall totals across live + evicted (retired) books.
+  StatTotals totals() const;
 
-  // Get all stats sorted by last read (most recent first)
   const std::vector<BookStat>& getStats() const { return stats; }
 
-  // Get count of tracked books
-  int getCount() const { return static_cast<int>(stats.size()); }
-
-  // Get stats for a specific book path
-  const BookStat* findBook(const std::string& path) const;
-
-  // Check if a book is marked completed
-  bool isCompleted(const std::string& path) const;
-
-  // Count completed books
-  int getCompletedCount() const;
-
-  // Serialization methods for PersistableStore
   void toJson(JsonDocument& doc) const;
-  bool fromJson(const JsonDocument& doc);
+  bool fromJson(JsonVariantConst doc);
 };
 
-// Helper macro to access book stats store
 #define BOOK_STATS BookStatsStore::getInstance()
