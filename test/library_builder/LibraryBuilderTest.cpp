@@ -788,3 +788,58 @@ TEST_F(LibraryBuilderTest, SeriesMetadataRoundTripsAndReusesWithoutReparsing) {
     }
   }
 }
+
+TEST_F(LibraryBuilderTest, SkipsXteinkStockSystemFoldersAndNoticeTxts) {
+  fake::reset();
+  fake::add("/Books/real.epub");
+  fake::add("/XTData/ime/notices/zh-Hans/2026102001/NOTICE.txt");
+  fake::add("/XTData/ime/notices/zh-Hant/2026102001/NOTICE.txt");
+  fake::add("/XTApps/u-301bfc00/notes.txt");
+  fake::add("/Pushed Fonts/license.txt");
+  fake::add("/screenshots/info.txt");
+
+  BuildStats stats;
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(stats.books, 1u);
+  EXPECT_FALSE(isLibraryBookFile("/XTData/ime/notices/zh-Hans/2026102001/NOTICE.txt"));
+  EXPECT_FALSE(isLibraryBookFile("/XTApps/u-301bfc00/notes.txt"));
+  EXPECT_FALSE(isLibraryBookFile("/Pushed Fonts/license.txt"));
+  EXPECT_FALSE(isLibraryBookFile("/screenshots/info.txt"));
+  EXPECT_TRUE(isLibraryBookFile("/Books/real.epub"));
+}
+
+TEST_F(LibraryBuilderTest, DeduplicatesSameBookMetadataAcrossFolders) {
+  fake::reset();
+  bookMetadata.clear();
+  fake::add("/Books/Corey/Corey - Caliban's War.epub", std::string(4000, 'a'), 100);
+  fake::add("/Books/Corey/The Expanse/02 - Caliban's War.epub", std::string(4040, 'b'), 200);
+  fake::add("/Books/Corey/The Expanse/02 - Caliban's War.xtc", std::string(4040, 'c'), 200);
+  bookMetadata["/Books/Corey/Corey - Caliban's War.epub"] = {"Caliban's War", "James S. A. Corey", true, "",
+                                                             std::nullopt};
+  bookMetadata["/Books/Corey/The Expanse/02 - Caliban's War.epub"] = {"Caliban's War", "James S. A. Corey", true,
+                                                                      "The Expanse", 2.0f};
+  bookMetadata["/Books/Corey/The Expanse/02 - Caliban's War.xtc"] = {"Caliban's War", "James S. A. Corey", true, "",
+                                                                     std::nullopt};
+
+  BuildStats stats;
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  // The two EPUB duplicates collapse to 1 (keeping the series-enriched copy),
+  // while the distinct XTC format stays separate.
+  EXPECT_EQ(stats.books, 2u);
+  EXPECT_EQ(stats.duplicatesDropped, 1u);
+
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  ASSERT_EQ(index.bookCount(), 2u);
+  std::vector<std::string> paths;
+  for (uint16_t ord = 0; ord < index.bookCount(); ++ord) {
+    ClixRecord rec{};
+    std::string path;
+    ASSERT_TRUE(index.readRecord(ord, rec));
+    ASSERT_TRUE(index.readPath(rec, path));
+    paths.push_back(path);
+  }
+  EXPECT_NE(std::find(paths.begin(), paths.end(), "/Books/Corey/The Expanse/02 - Caliban's War.epub"), paths.end());
+  EXPECT_NE(std::find(paths.begin(), paths.end(), "/Books/Corey/The Expanse/02 - Caliban's War.xtc"), paths.end());
+  EXPECT_EQ(std::find(paths.begin(), paths.end(), "/Books/Corey/Corey - Caliban's War.epub"), paths.end());
+}

@@ -216,7 +216,9 @@ std::string_view normalizeLibraryRootAliases(std::string_view path) {
 
 bool isLibrarySkipped(const std::string_view path, const bool isDirectory, const bool isNormalizedPath = false) {
   // Library-only exclusions: these paths must remain accessible in file managers.
-  constexpr std::string_view skippedDirectories[] = {"fonts", "dictionaries", "plugins", "sleep", "sleep-overlay"};
+  constexpr std::string_view skippedDirectories[] = {
+      "fonts",        "dictionaries", "plugins",    "sleep",       "sleep-overlay",
+      "pushed fonts", "screenshots",  "$recycle.bin", "lost.dir", "android"};
   constexpr std::string_view skippedFiles[] = {"my clippings.txt", "crash_report.txt"};
   const std::string_view relativePath = isNormalizedPath ? path : normalizeLibraryRootAliases(path);
   const size_t slash = relativePath.find('/');
@@ -1453,9 +1455,94 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
       delay(1);
       std::sort(keys.get(), keys.get() + st.books, sortKeyLess);
       delay(1);
-      for (uint16_t i = 0; i < st.books; i++) {
-        serviceBuilder(serviceUnits);
-        order[i] = keys[i].ordinal;
+
+      // Deduplicate cross-folder copies of the same book (identical extracted
+      // title + author + format family). Only touches the stage file for runs
+      // that share a 12-byte folded-title prefix, so unique titles pay zero I/O.
+      if (st.readMetadata) {
+        HalFile dedupStage;
+        auto pairBuf = makeUniqueNoThrow<StagedEntry[]>(2);
+        uint16_t keptCount = 0;
+        uint16_t runStart = 0;
+        while (runStart < st.books) {
+          uint16_t runEnd = runStart + 1;
+          while (runEnd < st.books &&
+                 memcmp(keys[runStart].key, keys[runEnd].key, sizeof(keys[runStart].key)) == 0) {
+            ++runEnd;
+          }
+          if (runEnd - runStart == 1 || !pairBuf) {
+            for (uint16_t k = runStart; k < runEnd; ++k) order[keptCount++] = keys[k].ordinal;
+            runStart = runEnd;
+            continue;
+          }
+          if (!dedupStage.isOpen() && !Storage.openFileForRead("LIBIDX", STAGE_PATH, dedupStage)) {
+            for (uint16_t k = runStart; k < runEnd; ++k) order[keptCount++] = keys[k].ordinal;
+            runStart = runEnd;
+            continue;
+          }
+          const auto loadStaged = [&](const uint16_t ord, StagedEntry& out) -> bool {
+            const uint64_t off = static_cast<uint64_t>(ord) * STAGE_STRIDE;
+            return dedupStage.seekSet(off) &&
+                   dedupStage.read(reinterpret_cast<uint8_t*>(&out), STAGE_STRIDE) == static_cast<int>(STAGE_STRIDE);
+          };
+          const auto isBetter = [](const StagedEntry& cand, const StagedEntry& cur) -> bool {
+            if ((cand.seriesLen > 0) != (cur.seriesLen > 0)) return cand.seriesLen > 0;
+            if (cand.hasSeriesRank != cur.hasSeriesRank) return cand.hasSeriesRank != 0;
+            if (cand.record.modificationTime != cur.record.modificationTime) {
+              return cand.record.modificationTime > cur.record.modificationTime;
+            }
+            return cand.record.fileSize > cur.record.fileSize;
+          };
+
+          const uint16_t runKeptBase = keptCount;
+          for (uint16_t k = runStart; k < runEnd; ++k) {
+            serviceBuilder(serviceUnits);
+            const uint16_t candOrd = keys[k].ordinal;
+            if (!loadStaged(candOrd, pairBuf[0])) {
+              order[keptCount++] = candOrd;
+              continue;
+            }
+            const StagedEntry& cand = pairBuf[0];
+            bool duplicate = false;
+            if (cand.record.metadataStatus == CLIX_METADATA_EXTRACTED && cand.titleLen > 0 && cand.authorLen > 0) {
+              const std::string candAuthor = fold(std::string_view(cand.author, cand.authorLen));
+              const bool candXtc = FsHelpers::hasXtcExtension(std::string(cand.name, cand.record.nameLen));
+              for (uint16_t j = runKeptBase; j < keptCount; ++j) {
+                if (!loadStaged(order[j], pairBuf[1])) continue;
+                const StagedEntry& cur = pairBuf[1];
+                if (cur.record.metadataStatus != CLIX_METADATA_EXTRACTED || cur.titleLen == 0 || cur.authorLen == 0)
+                  continue;
+                if (cand.record.foldLen != cur.record.foldLen ||
+                    memcmp(cand.record.fold, cur.record.fold, cand.record.foldLen) != 0)
+                  continue;
+                const bool curXtc = FsHelpers::hasXtcExtension(std::string(cur.name, cur.record.nameLen));
+                if (candXtc != curXtc) continue;
+                // Only collapse real book copies (>= 1 KB) whose sizes match within 5%
+                // (catches identical copies and re-tagged EPUB duplicates without hiding
+                // samples, omnibus editions, or distinct books with placeholder titles).
+                const uint32_t maxSz = std::max(cand.record.fileSize, cur.record.fileSize);
+                const uint32_t minSz = std::min(cand.record.fileSize, cur.record.fileSize);
+                if (minSz < 1024u || (maxSz - minSz) > (maxSz / 20u)) continue;
+                if (candAuthor != fold(std::string_view(cur.author, cur.authorLen))) continue;
+                if (isBetter(cand, cur)) order[j] = candOrd;
+                duplicate = true;
+                st.duplicatesDropped++;
+                break;
+              }
+            }
+            if (!duplicate) order[keptCount++] = candOrd;
+          }
+          runStart = runEnd;
+        }
+        if (dedupStage.isOpen()) dedupStage.close();
+        st.books = keptCount;
+        stats.books = keptCount;
+        stats.duplicatesDropped = st.duplicatesDropped;
+      } else {
+        for (uint16_t i = 0; i < st.books; i++) {
+          serviceBuilder(serviceUnits);
+          order[i] = keys[i].ordinal;
+        }
       }
     } else {
       stats.ranksDegraded = true;
