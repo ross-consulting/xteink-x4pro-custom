@@ -727,3 +727,64 @@ TEST_F(LibraryBuilderTest, SortAllocationFailureProducesValidDegradedIndex) {
   ASSERT_TRUE(index.open(INDEX));
   EXPECT_EQ(index.bookCount(), 513);
 }
+
+TEST_F(LibraryBuilderTest, SeriesMetadataRoundTripsAndReusesWithoutReparsing) {
+  fake::reset();
+  bookMetadata.clear();
+  fake::add("/a.epub", "bookA", 1700000001);
+  fake::add("/b.epub", "bookB", 1700000002);
+  fake::add("/c.epub", "bookC", 1700000003);
+  bookMetadata["/a.epub"] = {"Dune", "Frank Herbert", true, "Dune Chronicles", 1.0f};
+  bookMetadata["/b.epub"] = {"Dune Novella", "Frank Herbert", true, "Dune Chronicles", 1.5f};
+  bookMetadata["/c.epub"] = {"Standalone", "Someone", true, "", std::nullopt};
+
+  fake::parses = 0;
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(fake::parses, 3u);
+
+  {
+    LibraryIndexFile index;
+    ASSERT_TRUE(index.open(INDEX));
+    ASSERT_EQ(index.bookCount(), 3u);
+    std::map<std::string, std::pair<std::string, std::optional<float>>> got;
+    for (uint16_t ord = 0; ord < index.bookCount(); ++ord) {
+      ClixRecord rec{};
+      std::string path, series;
+      std::optional<float> rank;
+      ASSERT_TRUE(index.readRecord(ord, rec));
+      ASSERT_TRUE(index.readPath(rec, path));
+      ASSERT_TRUE(index.readSeries(rec, series, rank));
+      got[path] = {series, rank};
+    }
+    EXPECT_EQ(got["/a.epub"].first, "Dune Chronicles");
+    ASSERT_TRUE(got["/a.epub"].second.has_value());
+    EXPECT_FLOAT_EQ(*got["/a.epub"].second, 1.0f);
+    EXPECT_EQ(got["/b.epub"].first, "Dune Chronicles");
+    ASSERT_TRUE(got["/b.epub"].second.has_value());
+    EXPECT_FLOAT_EQ(*got["/b.epub"].second, 1.5f);
+    EXPECT_TRUE(got["/c.epub"].first.empty());
+    EXPECT_FALSE(got["/c.epub"].second.has_value());
+  }
+
+  // Second build reuses series without reparsing EPUBs.
+  fake::parses = 0;
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(fake::parses, 0u);
+  EXPECT_EQ(stats.metadataReused, 3u);
+
+  LibraryIndexFile index2;
+  ASSERT_TRUE(index2.open(INDEX));
+  for (uint16_t ord = 0; ord < index2.bookCount(); ++ord) {
+    ClixRecord rec{};
+    std::string path, series;
+    std::optional<float> rank;
+    ASSERT_TRUE(index2.readRecord(ord, rec));
+    ASSERT_TRUE(index2.readPath(rec, path));
+    ASSERT_TRUE(index2.readSeries(rec, series, rank));
+    if (path == "/b.epub") {
+      EXPECT_EQ(series, "Dune Chronicles");
+      ASSERT_TRUE(rank.has_value());
+      EXPECT_FLOAT_EQ(*rank, 1.5f);
+    }
+  }
+}

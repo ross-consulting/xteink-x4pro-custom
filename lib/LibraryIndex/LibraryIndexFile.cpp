@@ -5,6 +5,7 @@
 #include <Memory.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "LibraryText.h"
@@ -229,6 +230,63 @@ bool LibraryIndexFile::readTitle(const ClixRecord& record, std::string& out) {
 
 bool LibraryIndexFile::readSourceAuthor(const ClixRecord& record, std::string& out) {
   return readBlobField(record, 2, out);
+}
+
+bool LibraryIndexFile::readSeries(const ClixRecord& record, std::string& series, std::optional<float>& rank) {
+  series.clear();
+  rank.reset();
+  if (!opened || record.nameLen == 0) return false;
+  if (record.nameOff > head.nameLen || sizeof(uint64_t) > head.nameLen - record.nameOff ||
+      record.nameLen > head.nameLen - record.nameOff - sizeof(uint64_t))
+    return false;
+
+  // Walk past fields 0 (author), 1 (title), 2 (sourceAuthor), then read 3 (series) and 4 (rank) in one pass.
+  uint32_t at = record.nameOff + sizeof(uint64_t) + record.nameLen;
+  for (uint8_t i = 0; i < 3; i++) {
+    if (at >= head.nameLen) return false;
+    uint8_t len = 0;
+    if (!readAt(head.nameStart + at, &len, sizeof(len))) return false;
+    ++at;
+    if (len > head.nameLen - at) return false;
+    at += len;
+  }
+
+  if (at >= head.nameLen) return false;
+  uint8_t seriesLen = 0;
+  if (!readAt(head.nameStart + at, &seriesLen, sizeof(seriesLen))) return false;
+  ++at;
+  if (seriesLen > head.nameLen - at) return false;
+  if (seriesLen > 0) {
+    series.resize(seriesLen);
+    if (!readAt(head.nameStart + at, series.data(), seriesLen)) {
+      series.clear();
+      return false;
+    }
+    at += seriesLen;
+  }
+
+  if (at >= head.nameLen) {
+    series.clear();
+    return false;
+  }
+  uint8_t rankLen = 0;
+  if (!readAt(head.nameStart + at, &rankLen, sizeof(rankLen))) {
+    series.clear();
+    return false;
+  }
+  ++at;
+  if (rankLen == 0) return true;
+  if (rankLen != sizeof(float) || rankLen > head.nameLen - at) {
+    series.clear();
+    return false;
+  }
+  float value = 0.0f;
+  if (!readAt(head.nameStart + at, &value, sizeof(float))) {
+    series.clear();
+    return false;
+  }
+  if (std::isfinite(value)) rank = value;
+  return true;
 }
 
 bool LibraryIndexFile::readPath(const ClixRecord& record, std::string& out) {

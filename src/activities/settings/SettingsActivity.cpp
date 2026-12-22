@@ -28,7 +28,6 @@
 #include "MappedInputManager.h"
 #include "OpdsServerListActivity.h"
 #include "OtaUpdateActivity.h"
-#include "activities/series/SeriesActivity.h"
 #include "activities/stats/ReadingStatsActivity.h"
 #include "SdCardFontSystem.h"
 #include "SdFirmwareUpdateActivity.h"
@@ -476,15 +475,9 @@ void SettingsActivity::toggleSelectedSetting() {
         requestUpdate();
         break;
       }
-      case SettingAction::BrowseSeries: {
-        if (auto activity = makeUniqueNoThrow<SeriesActivity>(renderer, mappedInput)) {
-          nav.selected = 0;
-          startActivityForResult(std::move(activity), resultHandler);
-        } else {
-          LOG_ERR("SETTINGS", "OOM: SeriesActivity");
-        }
+      case SettingAction::BrowseSeries:
+        activityManager.goToLibrary(/*openSeries=*/true);
         break;
-      }
       case SettingAction::CheckForUpdates:
         startActivityForResult(std::make_unique<OtaUpdateActivity>(renderer, mappedInput), resultHandler);
         break;

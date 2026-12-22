@@ -332,8 +332,8 @@ void ActivityManager::goToFileBrowser(std::string path) {
   replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path)));
 }
 
-void ActivityManager::goToLibrary() {
-  auto activity = makeUniqueNoThrow<LibraryListActivity>(renderer, mappedInput);
+void ActivityManager::goToLibrary(const bool openSeries) {
+  auto activity = makeUniqueNoThrow<LibraryListActivity>(renderer, mappedInput, openSeries);
   if (!activity) {
     LOG_ERR("ACT", "OOM: library activity");
     return;
@@ -485,6 +485,7 @@ bool ActivityManager::remoteTurn(const bool forward, const bool chapter) {
     return false;
   }
   const bool turned = chapter ? reader->skipPages(forward ? 1 : -1) : reader->pageTurn(forward);
+  reader->notePageTurn(forward && !chapter, turned);
   if (turned) requestUpdate();
   return turned;
 }

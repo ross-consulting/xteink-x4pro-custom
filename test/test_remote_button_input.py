@@ -247,6 +247,7 @@ struct ReaderActivity {
   bool inputOverPage() const { return menu; }
   bool pageTurn(bool forward) { pages += forward ? 1 : -1; return true; }
   bool skipPages(int step) { chapters += step; return true; }
+  void notePageTurn(bool, bool) {}
 };
 struct ActivityManager {
   MappedInputManager& mappedInput;

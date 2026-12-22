@@ -71,25 +71,39 @@ void BookStatsStore::updatePath(const std::string& oldPath, const std::string& n
     return;
   }
 
-  auto oldIt = std::find_if(stats.begin(), stats.end(), [&oldPath](const BookStat& s) { return s.path == oldPath; });
-  if (oldIt == stats.end()) {
-    return;
+  const std::string oldPrefix = oldPath.back() == '/' ? oldPath : oldPath + "/";
+  const std::string newPrefix = newPath.back() == '/' ? newPath : newPath + "/";
+  bool changed = false;
+
+  // Snapshot matching indices/paths first to handle both single-file and folder moves cleanly.
+  std::vector<std::pair<std::string, std::string>> renames;
+  for (const auto& s : stats) {
+    if (s.path == oldPath) {
+      renames.emplace_back(s.path, newPath);
+    } else if (s.path.size() > oldPrefix.size() && s.path.compare(0, oldPrefix.size(), oldPrefix) == 0) {
+      renames.emplace_back(s.path, newPrefix + s.path.substr(oldPrefix.size()));
+    }
   }
 
-  auto newIt = std::find_if(stats.begin(), stats.end(), [&newPath](const BookStat& s) { return s.path == newPath; });
-  if (newIt != stats.end()) {
-    newIt->pagesRead += oldIt->pagesRead;
-    newIt->activeSeconds += oldIt->activeSeconds;
-    newIt->completed = newIt->completed || oldIt->completed;
-    newIt->lastReadTimestamp = std::max(newIt->lastReadTimestamp, oldIt->lastReadTimestamp);
-    if (newIt->title.empty() && !oldIt->title.empty()) newIt->title = oldIt->title;
-    if (newIt->author.empty() && !oldIt->author.empty()) newIt->author = oldIt->author;
-    stats.erase(oldIt);
-  } else {
-    oldIt->path = newPath;
+  for (const auto& [src, dst] : renames) {
+    auto oldIt = std::find_if(stats.begin(), stats.end(), [&src](const BookStat& s) { return s.path == src; });
+    if (oldIt == stats.end()) continue;
+    auto newIt = std::find_if(stats.begin(), stats.end(), [&dst](const BookStat& s) { return s.path == dst; });
+    if (newIt != stats.end() && newIt != oldIt) {
+      newIt->pagesRead += oldIt->pagesRead;
+      newIt->activeSeconds += oldIt->activeSeconds;
+      newIt->completed = newIt->completed || oldIt->completed;
+      newIt->lastReadTimestamp = std::max(newIt->lastReadTimestamp, oldIt->lastReadTimestamp);
+      if (newIt->title.empty() && !oldIt->title.empty()) newIt->title = oldIt->title;
+      if (newIt->author.empty() && !oldIt->author.empty()) newIt->author = oldIt->author;
+      stats.erase(oldIt);
+    } else {
+      oldIt->path = dst;
+    }
+    changed = true;
   }
 
-  saveToFile();
+  if (changed) saveToFile();
 }
 
 StatTotals BookStatsStore::totals() const {

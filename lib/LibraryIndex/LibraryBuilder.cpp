@@ -12,8 +12,10 @@
 #include <Xtc.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <optional>
 
 #include "LibraryIndexFile.h"
 #include "LibraryText.h"
@@ -40,6 +42,7 @@ constexpr size_t NAME_BUF_SIZE = 512;
 // the display name. Fixed stride keeps the second pass a seek rather than a scan.
 constexpr size_t STAGE_NAME_BYTES = 255;
 constexpr size_t STAGE_AUTHOR_BYTES = 128;
+constexpr size_t STAGE_SERIES_BYTES = 96;
 // A folder path is stored behind one length byte in the folder section.
 constexpr size_t FOLDER_PATH_BYTES = 255;
 struct StagedEntry {
@@ -57,6 +60,10 @@ struct StagedEntry {
   // title on the other.
   uint8_t titleLen;
   char title[STAGE_NAME_BYTES];
+  uint8_t seriesLen;
+  char series[STAGE_SERIES_BYTES];
+  uint8_t hasSeriesRank;
+  float seriesRank;
 };
 constexpr size_t STAGE_STRIDE = sizeof(StagedEntry);
 
@@ -334,6 +341,8 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
   // and a name pulled out of one by pattern is a guess wearing a fact's clothes.
   std::string title = stemOf(name);
   std::string author;
+  std::string series;
+  std::optional<float> seriesRank;
   bool titleFromBook = false;
   bool authorFromBook = false;
 
@@ -361,6 +370,10 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
       st.failed = true;
       return false;
     }
+    if (!st.previous->readSeries(priorRecord, series, seriesRank)) {
+      st.failed = true;
+      return false;
+    }
     const bool hasBookTitle = st.previous->readTitle(priorRecord, title);
     if (!hasBookTitle && st.previous->ioFailed()) {
       st.failed = true;
@@ -383,6 +396,7 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
     st.stats->parsed++;
     std::string bookTitle;
     bool loaded = false;
+    bool seriesFallbackOnly = false;
     if (isXtc) {
       // XTC/XTCH carry title and author in their own header block; load() reads that and the
       // page table header, and writes no cache.
@@ -394,10 +408,22 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
       }
     } else {
       Epub epub(fullPath, CACHE_DIR);
-      loaded = epub.loadMetadata(bookTitle, author);
+      Epub::SyncMetadata syncMeta;
+      loaded = epub.loadSyncMetadata(syncMeta);
+      if (loaded) {
+        bookTitle = std::move(syncMeta.title);
+        author = std::move(syncMeta.author);
+        series = std::move(syncMeta.series);
+        seriesRank = syncMeta.seriesIndex;
+      } else {
+        loaded = epub.loadMetadata(bookTitle, author);
+        seriesFallbackOnly = loaded;
+      }
     }
     if (loaded) {
-      entry.record.metadataStatus = CLIX_METADATA_EXTRACTED;
+      // If loadSyncMetadata failed and we fell back to book.bin cache, mark FAILED so a
+      // future rebuild retries series extraction instead of caching missing series forever.
+      entry.record.metadataStatus = seriesFallbackOnly ? CLIX_METADATA_FAILED : CLIX_METADATA_EXTRACTED;
       if (!bookTitle.empty()) {
         title = std::move(bookTitle);
         titleFromBook = true;
@@ -461,6 +487,17 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
   const std::string displayAuthor = cleanPersonName(author);
   entry.authorLen = static_cast<uint8_t>(std::min(displayAuthor.size(), STAGE_AUTHOR_BYTES));
   memcpy(entry.author, displayAuthor.data(), entry.authorLen);
+
+  const size_t seriesBytes = std::min(series.size(), STAGE_SERIES_BYTES);
+  entry.seriesLen = static_cast<uint8_t>(utf8SafeTruncateBuffer(series.data(), static_cast<int>(seriesBytes)));
+  if (entry.seriesLen > 0) memcpy(entry.series, series.data(), entry.seriesLen);
+  if (seriesRank.has_value() && std::isfinite(*seriesRank)) {
+    entry.hasSeriesRank = 1;
+    entry.seriesRank = *seriesRank;
+  } else {
+    entry.hasSeriesRank = 0;
+    entry.seriesRank = 0.0f;
+  }
 
   st.stageOut->write(&entry, STAGE_STRIDE);
   st.books++;
@@ -590,7 +627,7 @@ void walk(WalkState& st, HalFile& dir, const std::string& path, const int depth)
 // truth.
 uint32_t blobBytesFor(const StagedEntry& entry, const StagedEntry& canonical) {
   return sizeof(entry.pathHash) + entry.record.nameLen + 1u + canonical.authorLen + 1u + entry.titleLen + 1u +
-         entry.authorLen;
+         entry.authorLen + 1u + entry.seriesLen + 1u + (entry.hasSeriesRank ? sizeof(float) : 0u);
 }
 
 bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order, const uint16_t* resolvedFirstSeen,
@@ -1043,6 +1080,11 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     if (entry.titleLen > 0) put(entry.title, entry.titleLen);
     put(&entry.authorLen, 1);
     if (entry.authorLen > 0) put(entry.author, entry.authorLen);
+    put(&entry.seriesLen, 1);
+    if (entry.seriesLen > 0) put(entry.series, entry.seriesLen);
+    const uint8_t rankLen = entry.hasSeriesRank ? static_cast<uint8_t>(sizeof(float)) : 0u;
+    put(&rankLen, 1);
+    if (rankLen > 0) put(&entry.seriesRank, sizeof(float));
     blobWritten += blobBytesFor(entry, *chosen);
   }
   header.nameLen = blobWritten;

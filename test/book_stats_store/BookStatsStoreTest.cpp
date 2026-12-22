@@ -130,4 +130,20 @@ TEST_F(BookStatsStoreTest, EvictsLeastRecentlyReadPreservingTotals) {
   EXPECT_EQ(total.completed, 1u);
 }
 
+TEST_F(BookStatsStoreTest, UpdatePathMovesFolderPrefix) {
+  BOOK_STATS.recordSession("/dir/a.epub", "A", "Auth", 10, 60, 1000, true);
+  BOOK_STATS.recordSession("/dir/sub/b.epub", "B", "Auth", 5, 30, 2000, false);
+  BOOK_STATS.recordSession("/dir2/c.epub", "C", "Auth", 7, 40, 3000, false);
+
+  BOOK_STATS.saveCount = 0;
+  BOOK_STATS.updatePath("/dir", "/archive");
+  EXPECT_EQ(BOOK_STATS.saveCount, 1);
+
+  const auto& stats = BOOK_STATS.getStats();
+  ASSERT_EQ(stats.size(), 3u);
+  EXPECT_EQ(stats[0].path, "/archive/a.epub");
+  EXPECT_EQ(stats[1].path, "/archive/sub/b.epub");
+  EXPECT_EQ(stats[2].path, "/dir2/c.epub");
+}
+
 }  // namespace

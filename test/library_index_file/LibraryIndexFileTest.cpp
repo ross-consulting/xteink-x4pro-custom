@@ -222,3 +222,55 @@ TEST(LibraryIndexFile, RejectsFolderRecordBeyondFolderBlob) {
   std::string path;
   EXPECT_FALSE(index.readPath(record, path));
 }
+
+TEST(LibraryIndexFile, ReadsSeriesAndRankAndRejectsTruncatedSeriesBlob) {
+  library::ClixHeader header{};
+  std::memcpy(header.magic, library::CLIX_MAGIC, sizeof(header.magic));
+  header.formatVersion = library::CLIX_FORMAT_VERSION;
+  header.foldVersion = library::CLIX_FOLD_VERSION;
+  header.bookCount = 1;
+  header.folderCount = 1;
+  const uint8_t folder[] = {1, '/'};
+  const float rankVal = 2.5f;
+  uint8_t rankBytes[4];
+  std::memcpy(rankBytes, &rankVal, sizeof(rankVal));
+  const auto blob =
+      makeBlob(77, {'x', 1, 'a', 1, 't', 1, 'a', 4, 'D', 'u', 'n', 'e', 4, rankBytes[0], rankBytes[1], rankBytes[2],
+                    rankBytes[3]});
+  library::layoutSections(header, sizeof(folder), blob.size());
+  std::vector<uint8_t> bytes(header.selfSize, 0);
+  std::memcpy(bytes.data(), &header, sizeof(header));
+  std::memcpy(bytes.data() + header.folderStart, folder, sizeof(folder));
+  std::memcpy(bytes.data() + header.nameStart, blob.data(), blob.size());
+  library::ClixRecord record{};
+  record.nameLen = 1;
+  Storage.setFile("/library.clx", bytes);
+
+  library::LibraryIndexFile index;
+  ASSERT_TRUE(index.open("/library.clx"));
+  std::string series;
+  std::optional<float> rank;
+  ASSERT_TRUE(index.readSeries(record, series, rank));
+  EXPECT_EQ(series, "Dune");
+  ASSERT_TRUE(rank.has_value());
+  EXPECT_FLOAT_EQ(*rank, 2.5f);
+  index.close();
+
+  // Corrupt rank length to 2 (neither 0 nor 4) -> must reject.
+  bytes[header.nameStart + sizeof(uint64_t) + 12] = 2;
+  Storage.setFile("/library.clx", bytes);
+  ASSERT_TRUE(index.open("/library.clx"));
+  EXPECT_FALSE(index.readSeries(record, series, rank));
+  index.close();
+
+  // Truncated blob missing series/rank fields -> must reject.
+  const auto shortBlob = makeBlob(77, {'x', 1, 'a', 1, 't', 1, 'a'});
+  library::layoutSections(header, sizeof(folder), shortBlob.size());
+  std::vector<uint8_t> shortBytes(header.selfSize, 0);
+  std::memcpy(shortBytes.data(), &header, sizeof(header));
+  std::memcpy(shortBytes.data() + header.folderStart, folder, sizeof(folder));
+  std::memcpy(shortBytes.data() + header.nameStart, shortBlob.data(), shortBlob.size());
+  Storage.setFile("/library.clx", std::move(shortBytes));
+  ASSERT_TRUE(index.open("/library.clx"));
+  EXPECT_FALSE(index.readSeries(record, series, rank));
+}

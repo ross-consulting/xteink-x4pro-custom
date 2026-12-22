@@ -43,7 +43,8 @@ constexpr unsigned long LONG_PRESS_MS = 1000;
 constexpr int RECENT_TAB = 0;
 constexpr int TITLE_TAB = 1;
 constexpr int AUTHOR_TAB = 2;
-constexpr int TAB_SLOTS = AUTHOR_TAB + 1;
+constexpr int SERIES_TAB = 3;
+constexpr int TAB_SLOTS = SERIES_TAB + 1;
 
 constexpr bool isDescending(const library::SortOrder order) {
   return order == library::SortOrder::RecentDesc || order == library::SortOrder::TitleDesc ||
@@ -60,6 +61,7 @@ constexpr bool isAuthorSort(const library::SortOrder order) {
 
 constexpr library::SortOrder orderForTab(const int tab, const uint8_t descendingTabs) {
   const bool descending = (descendingTabs & (1u << tab)) != 0;
+  if (tab == SERIES_TAB) return library::SortOrder::TitleAsc;
   if (tab == TITLE_TAB) return descending ? library::SortOrder::TitleDesc : library::SortOrder::TitleAsc;
   if (tab == AUTHOR_TAB) return descending ? library::SortOrder::AuthorDesc : library::SortOrder::AuthorAsc;
   return descending ? library::SortOrder::RecentDesc : library::SortOrder::RecentAsc;
@@ -68,16 +70,17 @@ constexpr library::SortOrder orderForTab(const int tab, const uint8_t descending
 const char* tabLabelFor(const int tab) {
   if (tab == TITLE_TAB) return tr(STR_LIBRARY_TAB_TITLE);
   if (tab == AUTHOR_TAB) return tr(STR_LIBRARY_TAB_AUTHOR);
+  if (tab == SERIES_TAB) return tr(STR_LIBRARY_TAB_SERIES);
   return tr(STR_LIBRARY_TAB_RECENT);
 }
 
 }  // namespace
 
-LibraryListActivity::LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : UiTabListActivity("Library", renderer, mappedInput, true) {
-  // Three short tab labels: a full-slot pill would stretch across a third of
-  // the screen, so cap it at the label plus padding (slots stay put).
-  tabPillMaxPad = 16;
+LibraryListActivity::LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                         const bool openSeries)
+    : UiTabListActivity("Library", renderer, mappedInput, true), initialOpenSeries(openSeries) {
+  // Four short tab labels: cap pill padding so tabs stay compact and readable.
+  tabPillMaxPad = 12;
 }
 
 void LibraryListActivity::onEnter() {
@@ -112,6 +115,9 @@ void LibraryListActivity::onEnter() {
     LOG_ERR("LIB", "index was built without duplicate detection");
   }
   resolvePinned();
+  if (initialOpenSeries && !degraded) {
+    applyTab(SERIES_TAB, false);
+  }
 
   // Entered while Confirm was still held (typical when launched from the home
   // menu): ignore its release, or we would open whatever sits at row 0.
@@ -249,9 +255,11 @@ void LibraryListActivity::openBookByPath(const std::string& path) {
   onSelectBook(path);
 }
 
-void LibraryListActivity::activateIndex(const int index) {
+void LibraryListActivity::activateIndex(const int idx) {
   if (groupsCollapsed) {
-    expandGroup(index);
+    expandGroup(idx);
+  } else if (seriesActive() && openSeries < 0) {
+    openSeriesGroup(idx);
   } else {
     openSelectedBook();
   }
@@ -261,17 +269,17 @@ void LibraryListActivity::activateIndex(const int index) {
 // an active search is already a flat list the reader narrowed down on purpose
 // ("find it, hold it, delete it"). Unfiltered Title/Author lists keep
 // collapse-to-groups. The Recent shelf always opens the row options menu.
-bool LibraryListActivity::deleteEligible() const { return !groupsCollapsed && (!query.empty() || !groupable()); }
+bool LibraryListActivity::deleteEligible() const { return !showingGroups() && (!query.empty() || !groupable()); }
 
-void LibraryListActivity::onRowLongPress(const int index) {
+void LibraryListActivity::onRowLongPress(const int idx) {
   if (isRecentSort(sortOrder)) {
-    showRecentBookOptions(index);
+    showRecentBookOptions(idx);
   } else if (deleteEligible()) {
-    promptDeleteBook(index);
+    promptDeleteBook(idx);
   } else if (!groupsCollapsed && groupable()) {
-    collapseGroups(index);
+    collapseGroups(idx);
   } else {
-    activateIndex(index);
+    activateIndex(idx);
   }
 }
 
@@ -360,9 +368,13 @@ void LibraryListActivity::promptRebuildIndex() {
 }
 
 void LibraryListActivity::resetAfterRebuild() {
-  // Sort positions, group starts, and pinned rows all point into the old order.
+  // Sort positions, group starts, series catalog, and pinned rows all point into the old order.
+  catalog.clear();
+  catalogLoaded = false;
+  openSeries = -1;
   applyFilter();
   resolvePinned();
+  if (seriesActive()) ensureSeriesLoaded();
   auto& nav = activeNav();
   const int count = listCount();
   if (count == 0) {
@@ -496,41 +508,92 @@ void LibraryListActivity::onTabAction(const int index) {
   selectTab(index, true);
 }
 
-void LibraryListActivity::selectTab(const int index, const bool toggleIfActive) {
+bool LibraryListActivity::seriesActive() const { return activeTabIndex == SERIES_TAB && query.empty(); }
+
+bool LibraryListActivity::showingGroups() const { return groupsCollapsed || (seriesActive() && openSeries < 0); }
+
+void LibraryListActivity::ensureSeriesLoaded() {
+  if (catalogLoaded) return;
+  catalog.clear();
+  catalogLoaded = true;
+  if (!index.isOpen() || SETTINGS.libraryUseMetadata == 0) return;
+
+  const uint16_t total = index.bookCount();
+  std::string series;
+  std::optional<float> rank;
+  library::ClixRecord record{};
+  for (uint16_t ord = 0; ord < total; ++ord) {
+    if ((ord & 0x3Fu) == 0) delay(1);
+    if (!index.readRecord(ord, record)) continue;
+    if (!index.readSeries(record, series, rank) || series.empty()) continue;
+    catalog.add(series, rank, ord);
+  }
+  catalog.finish();
+}
+
+void LibraryListActivity::openSeriesGroup(const int groupIndex) {
+  if (!seriesActive() || groupIndex < 0 || groupIndex >= catalog.groupCount()) return;
+  seriesListNav = activeNav();
+  openSeries = groupIndex;
+  activeNav().reset(1);
+  requestUpdate();
+}
+
+void LibraryListActivity::closeSeriesGroup() {
+  if (openSeries < 0) return;
+  openSeries = -1;
+  activeNav() = seriesListNav;
+  requestUpdate();
+}
+
+void LibraryListActivity::applyTab(const int idx, const bool toggleIfActive) {
 #if FREEINK_CAP_TOUCH
   closeSwipeDelete();
 #endif
-  if (index < 0 || index >= TAB_SLOTS) return;
-  if (toggleIfActive && index == activeTab()) descendingTabs ^= static_cast<uint8_t>(1u << index);
-  sortOrder = orderForTab(index, descendingTabs);
+  if (idx < 0 || idx >= TAB_SLOTS) return;
+  if (toggleIfActive && idx == activeTab() && idx != SERIES_TAB) descendingTabs ^= static_cast<uint8_t>(1u << idx);
+  sortOrder = orderForTab(idx, descendingTabs);
+  openSeries = -1;
   // The filter and the overlap rows hold positions in the old order, so they
   // must be rebuilt.
   applyFilter();
-  activeTabIndex = index;
+  activeTabIndex = idx;
+  if (seriesActive()) ensureSeriesLoaded();
   refreshOverlap();
   // Tab changes happen only while the bar owns focus. A tab's remembered row
   // must not pull focus back into the list after the switch.
   auto& nav = activeNav();
   nav.selected = 0;
   nav.top = 0;
+}
+
+void LibraryListActivity::selectTab(const int idx, const bool toggleIfActive) {
+  {
+    RenderLock lock(*this);
+    applyTab(idx, toggleIfActive);
+  }
   requestUpdate();
 }
 
-void LibraryListActivity::toggleSortDirection() { selectTab(activeTab(), true); }
+void LibraryListActivity::toggleSortDirection() {
+  if (activeTab() == SERIES_TAB) return;
+  selectTab(activeTab(), true);
+}
 
 int LibraryListActivity::tabCount() const { return TAB_SLOTS; }
 
 int LibraryListActivity::activeTab() const { return activeTabIndex; }
 
-const char* LibraryListActivity::tabLabel(const int index) const { return tabLabelFor(index); }
+const char* LibraryListActivity::tabLabel(const int idx) const { return tabLabelFor(idx); }
 
-fui::TabIndicator LibraryListActivity::tabIndicator(const int index) const {
-  if (index != activeTab()) return fui::TabIndicator::None;
+fui::TabIndicator LibraryListActivity::tabIndicator(const int idx) const {
+  if (idx != activeTab() || idx == SERIES_TAB) return fui::TabIndicator::None;
   return isDescending(sortOrder) ? fui::TabIndicator::Down : fui::TabIndicator::Up;
 }
 
 int LibraryListActivity::bookRowCount() const {
   if (!query.empty()) return static_cast<int>(filteredCount);
+  if (seriesActive()) return openSeries >= 0 ? catalog.bookCount(openSeries) : 0;
   if (openedOnly()) return pinnedTotal;
   // Pinned books already in the index are skipped below the pins, not doubled;
   // pinned books the index missed still show, so the difference stays split.
@@ -538,7 +601,11 @@ int LibraryListActivity::bookRowCount() const {
   return static_cast<int>(index.bookCount()) + (pinned > 0 ? pinned - overlapCount : 0);
 }
 
-int LibraryListActivity::listCount() const { return groupsCollapsed ? static_cast<int>(groupCount) : bookRowCount(); }
+int LibraryListActivity::listCount() const {
+  if (groupsCollapsed) return static_cast<int>(groupCount);
+  if (seriesActive() && openSeries < 0) return catalog.groupCount();
+  return bookRowCount();
+}
 
 // Entry position on screen to row position in the sort order. Identity while
 // unfiltered and unpinned, so the shelf costs nothing when nothing is typed.
@@ -549,6 +616,10 @@ int LibraryListActivity::rowFor(const int entry) const {
     if (entry < 0 || entry >= static_cast<int>(filteredCount) || !filtered) return 0;
     return filtered[entry];
   }
+  if (seriesActive() && openSeries >= 0) {
+    const uint16_t ord = catalog.ordinalAt(openSeries, entry);
+    return ord == 0xFFFF ? 0 : static_cast<int>(ord);
+  }
   const int pinned = pinnedCount();
   if (pinned == 0) return entry;
   int row = entry - pinned;
@@ -558,7 +629,9 @@ int LibraryListActivity::rowFor(const int entry) const {
   return row;
 }
 
-bool LibraryListActivity::groupable() const { return !degraded && !isRecentSort(sortOrder) && bookRowCount() > 0; }
+bool LibraryListActivity::groupable() const {
+  return !degraded && !seriesActive() && !isRecentSort(sortOrder) && bookRowCount() > 0;
+}
 
 uint32_t LibraryListActivity::titleInitialFor(const int entry) {
   const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
@@ -696,13 +769,19 @@ void LibraryListActivity::applyFilter() {
 void LibraryListActivity::handleBackAction() {
   auto& nav = activeNav();
   if (!query.empty()) {
-    query.clear();
-    applyFilter();
-    nav.selected = 0;
-    nav.top = 0;
+    {
+      RenderLock lock(*this);
+      query.clear();
+      applyFilter();
+      if (seriesActive()) ensureSeriesLoaded();
+      nav.selected = 0;
+      nav.top = 0;
+    }
     requestUpdate();
   } else if (groupsCollapsed) {
     restoreExpandedList();
+  } else if (seriesActive() && openSeries >= 0) {
+    closeSeriesGroup();
   } else if (!tabsFocused() && !degraded) {
     // Keep the current list and viewport while returning focus to the tabs.
     nav.selected = 0;
@@ -852,8 +931,10 @@ void LibraryListActivity::navigateButtons() {
 void LibraryListActivity::buildRows(UiScreen& screen) {
   auto& nav = activeNav();
   const int count = listCount();
+  const bool inSeriesList = seriesActive() && openSeries < 0;
+  const bool inSeriesBooks = seriesActive() && openSeries >= 0;
   const bool authorGrouped = isAuthorSort(sortOrder);
-  const bool grouped = !isRecentSort(sortOrder);
+  const bool grouped = !isRecentSort(sortOrder) && !seriesActive();
 
   fui::ListProps props;
   props.count = static_cast<uint16_t>(count);
@@ -871,7 +952,8 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
   const size_t cap = static_cast<size_t>(nav.visibleRows > 0 ? nav.visibleRows : 1) + 1;
   if (winTitles.size() < cap) winTitles.resize(cap);
   if (winAuthors.size() < cap) winAuthors.resize(cap);
-  if (!groupsCollapsed && winHeaders.size() < cap) winHeaders.resize(cap);
+  if (winValues.size() < cap) winValues.resize(cap);
+  if (!showingGroups() && winHeaders.size() < cap) winHeaders.resize(cap);
   winItems.clear();
   if (winItems.capacity() < cap) winItems.reserve(cap);
 
@@ -885,6 +967,8 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
   for (int entry = windowStart; entry < count && rows < static_cast<int>(cap); entry++) {
     std::string& title = winTitles[static_cast<size_t>(rows)];
     std::string& author = winAuthors[static_cast<size_t>(rows)];
+    std::string& val = winValues[static_cast<size_t>(rows)];
+    val.clear();
     fui::ListItem item;
     if (groupsCollapsed) {
       const int bookEntry = groupStarts[entry];
@@ -894,31 +978,48 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
       } else {
         formatInitialHeading(titleInitialFor(bookEntry), title);
       }
+    } else if (inSeriesList) {
+      title = catalog.groupName(entry);
+      char countBuf[16];
+      snprintf(countBuf, sizeof(countBuf), "(%d)", catalog.bookCount(entry));
+      val = countBuf;
+      item.value = val.c_str();
     } else {
       if (!rowTextFor(entry, title, author, &rowFile)) continue;
-      uint32_t initial = 0;
-      bool startsGroup = false;
-      if (authorGrouped) {
-        startsGroup = rows == 0 || author != winAuthors[static_cast<size_t>(rows - 1)];
-      } else if (grouped) {
-        initial = titleInitialFor(entry);
-        startsGroup = rows == 0 || initial != previousInitial;
-        previousInitial = initial;
+      if (inSeriesBooks) {
+        const auto rank = catalog.rankAt(openSeries, entry);
+        if (rank.has_value()) {
+          char rankBuf[24];
+          snprintf(rankBuf, sizeof(rankBuf), "#%g", static_cast<double>(*rank));
+          val = rankBuf;
+          item.value = val.c_str();
+        }
+        if (!author.empty()) item.subtitle = author.c_str();
+      } else {
+        uint32_t initial = 0;
+        bool startsGroup = false;
+        if (authorGrouped) {
+          startsGroup = rows == 0 || author != winAuthors[static_cast<size_t>(rows - 1)];
+        } else if (grouped) {
+          initial = titleInitialFor(entry);
+          startsGroup = rows == 0 || initial != previousInitial;
+          previousInitial = initial;
+        }
+        if (startsGroup) {
+          std::string& heading = winHeaders[static_cast<size_t>(headers++)];
+          if (authorGrouped)
+            formatAuthorHeading(author, heading);
+          else
+            formatInitialHeading(initial, heading);
+          item.sectionHeading = heading.c_str();
+        }
+        if (!authorGrouped && !author.empty()) item.subtitle = author.c_str();
       }
-      if (startsGroup) {
-        std::string& heading = winHeaders[static_cast<size_t>(headers++)];
-        if (authorGrouped)
-          formatAuthorHeading(author, heading);
-        else
-          formatInitialHeading(initial, heading);
-        item.sectionHeading = heading.c_str();
-      }
-      if (!authorGrouped && !author.empty()) item.subtitle = author.c_str();
     }
 
     item.label = title.c_str();
     // Group headings stay bare; every book row gets its file-type icon.
-    if (!groupsCollapsed && !rowFile.empty()) item.icon = listIconFor(UITheme::getFileIcon(rowFile), 32);
+    if (!showingGroups() && !rowFile.empty()) item.icon = listIconFor(UITheme::getFileIcon(rowFile), 32);
     item.actionValue = static_cast<int16_t>(entry);
     winItems.push_back(item);
     rows++;
@@ -1020,10 +1121,12 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
                   static_cast<int16_t>(bottomInset + metrics.buttonHintsHeight + readoutReserved), 0});
 
   if (!degraded) buildTabBar(screen);
-  if (bookRowCount() == 0) {
+  if (listCount() == 0) {
     const char* message = tr(STR_LIBRARY_NO_RESULTS);
     if (filterFailed) {
       message = tr(STR_LIBRARY_SEARCH_UNAVAILABLE);
+    } else if (seriesActive()) {
+      message = SETTINGS.libraryUseMetadata == 0 ? tr(STR_LIBRARY_SERIES_NEEDS_METADATA) : tr(STR_LIBRARY_NO_SERIES);
     } else if (openedOnly() && index.bookCount() > 0) {
       message = tr(STR_LIBRARY_NO_OPENED);
     } else if (query.empty()) {
@@ -1046,7 +1149,7 @@ void LibraryListActivity::drawPositionReadout() const {
   if (count <= 0) return;
 
   char buf[32];
-  const char* positionFormat = groupsCollapsed ? tr(STR_LIBRARY_GROUP_POSITION) : tr(STR_LIBRARY_POSITION);
+  const char* positionFormat = showingGroups() ? tr(STR_LIBRARY_GROUP_POSITION) : tr(STR_LIBRARY_POSITION);
   snprintf(buf, sizeof(buf), positionFormat, selectedEntry() + 1, count);
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int width = renderer.getTextWidth(SMALL_FONT_ID, buf);
@@ -1060,13 +1163,14 @@ void LibraryListActivity::drawPositionReadout() const {
 
 const char* LibraryListActivity::headerTitle() const {
   if (!headerSearchTitle.empty()) return headerSearchTitle.c_str();
+  if (seriesActive() && openSeries >= 0) return catalog.groupName(openSeries).c_str();
   return degraded ? tr(STR_LIBRARY_TITLE_UNSORTED) : tr(STR_LIBRARY);
 }
 
 void LibraryListActivity::drawHoldHelp() const {
-  if (mappedInput.hasTouch() || groupsCollapsed) return;
+  if (mappedInput.hasTouch() || showingGroups()) return;
   const char* help = nullptr;
-  if (tabsFocused() && !degraded)
+  if (tabsFocused() && !degraded && activeTabIndex != SERIES_TAB)
     help = tr(STR_LIBRARY_HOLD_SORT);
   else if (!tabsFocused() && isRecentSort(sortOrder) && listCount() > 0)
     help = tr(STR_LIBRARY_HOLD_OPTIONS);  // recent rows: hold opens the row menu
@@ -1096,9 +1200,9 @@ void LibraryListActivity::drawFooter() {
   drawPositionReadout();
   drawHoldHelp();
 
-  const bool backGoesHome = tabsFocused() && !groupsCollapsed && query.empty();
+  const bool backGoesHome = tabsFocused() && !groupsCollapsed && openSeries < 0 && query.empty();
   const char* backLabel = backGoesHome ? tr(STR_HOME) : tr(STR_BACK);
-  const char* confirmLabel = groupsCollapsed ? tr(STR_SELECT) : tr(STR_OPEN);
+  const char* confirmLabel = showingGroups() ? tr(STR_SELECT) : tr(STR_OPEN);
   const bool canSearch = tabsFocused() && !degraded;
   const auto labels = mappedInput.mapLabels(backLabel, tabsFocused() ? tr(STR_TOGGLE) : confirmLabel,
                                             canSearch ? tr(STR_SEARCH) : tr(STR_DIR_UP), tr(STR_DIR_DOWN));

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <LibraryIndexFile.h>
+#include <SeriesCatalog.h>
 
 #include <cstdint>
 #include <memory>
@@ -31,7 +32,7 @@
 // indexed book so an allocation failure remains recoverable on the C3.
 class LibraryListActivity final : public UiTabListActivity {
  public:
-  LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool openSeries = false);
 
   void onEnter() override;
   void onExit() override;
@@ -43,7 +44,7 @@ class LibraryListActivity final : public UiTabListActivity {
   void activateIndex(int index) override;
   void onRowLongPress(int index) override;
 #if FREEINK_CAP_TOUCH
-  bool canSwipeDelete(int index) const override { return !groupsCollapsed && index >= 0 && index < listCount(); }
+  bool canSwipeDelete(int index) const override { return !showingGroups() && index >= 0 && index < listCount(); }
   void swipeDelete(int index) override;
 #endif
   int tabCount() const override;
@@ -93,7 +94,13 @@ class LibraryListActivity final : public UiTabListActivity {
   void expandGroup(int groupEntry);
   void restoreExpandedList();
   void selectTab(int index, bool toggleIfActive);
+  void applyTab(int index, bool toggleIfActive);
   void toggleSortDirection();
+  bool seriesActive() const;
+  bool showingGroups() const;
+  void ensureSeriesLoaded();
+  void openSeriesGroup(int groupIndex);
+  void closeSeriesGroup();
   // Sub-screens act on button press, so a button still held when we resume must
   // not also act here. Records what to swallow on the next release.
   void swallowHeldReleases();
@@ -181,6 +188,14 @@ class LibraryListActivity final : public UiTabListActivity {
   std::vector<std::string> winTitles;
   std::vector<std::string> winAuthors;
   std::vector<std::string> winHeaders;
+  std::vector<std::string> winValues;
+
+  // Series catalog built lazily from CLIX v3 index on the Series tab.
+  library::SeriesCatalog catalog;
+  bool catalogLoaded = false;
+  int openSeries = -1;
+  bool initialOpenSeries = false;
+  freeink::ui::ListNav seriesListNav;
 
   // Pinned overlay state: visible pins map to store entries and their RecentAsc
   // rows (0xFFFF when not indexed). Current-direction rows to skip are sorted
