@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "HalStorage.h"
+#include "Txt.h"
 #include "util/BookThumb.h"
 
 namespace {
@@ -52,6 +53,14 @@ TEST_F(BookThumbTest, NoCoverSentinelPreventsRepeatedReparseWhileFailedRetries) 
   EXPECT_EQ(bookthumb::generate("/broken.epub", 220), bookthumb::Result::Failed);
   EXPECT_EQ(bookthumb::generate("/broken.epub", 220), bookthumb::Result::Failed);
   EXPECT_EQ(g_fakeThumb.epubGenerateCalls, 3);
+}
+
+TEST_F(BookThumbTest, CoverAddedNextToATextBookLaterIsPickedUp) {
+  Txt::companionCover.clear();
+  EXPECT_EQ(bookthumb::generate("/notes.txt", 220), bookthumb::Result::NoCover);
+  Txt::companionCover = "/notes.jpg";
+  EXPECT_EQ(bookthumb::generate("/notes.txt", 220), bookthumb::Result::Ready);
+  EXPECT_TRUE(bookthumb::isReady(bookthumb::pathPattern("/notes.txt"), 220));
 }
 
 TEST_F(BookThumbTest, XtcRoutesThroughLoadAndGenerateThumb) {

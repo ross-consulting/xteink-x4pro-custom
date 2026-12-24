@@ -1,5 +1,6 @@
 #include "BookThumb.h"
 
+#include <CoverToBmpConverter.h>
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
@@ -101,27 +102,23 @@ Result generate(const std::string& bookPath, const int height, std::string* cons
       if (outPattern) *outPattern = epub->getThumbBmpPath();
       return Result::Ready;
     }
+    // A cover image can be added next to a text book at any time, so no marker is kept.
+    if (Txt::isTxtOrMd(bookPath)) {
+      const std::string companionCover = Txt::findCompanionCoverImage(bookPath);
+      if (companionCover.empty()) return Result::NoCover;
+      epub->setupCacheDir();
+      if (initial == FileStatus::EmptyMarker) Storage.remove(thumbPath.c_str());
+      if (!CoverToBmpConverter::coverFileToBmpFile(companionCover, thumbPath, height)) return Result::Failed;
+      if (statThumbFile(thumbPath) != FileStatus::NonEmpty) return Result::Failed;
+      if (outPattern) *outPattern = epub->getThumbBmpPath();
+      return Result::Ready;
+    }
+
     const std::string sentinel = noCoverSentinelPath(thumbPath);
     if (Storage.exists(sentinel.c_str())) return Result::NoCover;
     if (initial == FileStatus::EmptyMarker) {
       // Legacy 0-byte marker from older discovery logic: delete and retry once.
       Storage.remove(thumbPath.c_str());
-    }
-
-    if (Txt::isTxtOrMd(bookPath)) {
-      const std::string companionCover = Txt::findCompanionCoverImage(bookPath);
-      if (companionCover.empty()) {
-        epub->setupCacheDir();
-        writeNoCoverSentinel(thumbPath);
-        return Result::NoCover;
-      }
-      epub->setupCacheDir();
-      if (!Txt::convertCoverImageToBmp(companionCover, thumbPath, height)) return Result::Failed;
-      if (statThumbFile(thumbPath) == FileStatus::NonEmpty) {
-        if (outPattern) *outPattern = epub->getThumbBmpPath();
-        return Result::Ready;
-      }
-      return Result::Failed;
     }
 
     const bool ok = epub->generateThumbBmpFromSource(height);

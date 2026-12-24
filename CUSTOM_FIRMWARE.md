@@ -6,7 +6,7 @@ An unofficial community fork of [CrossPoint Reader](https://github.com/crosspoin
 
 This repository is built directly on top of the following open-source projects, all original copyrights and licenses preserved intact:
 
-- **Upstream Firmware:** [crosspoint-reader/crosspoint-reader](https://github.com/crosspoint-reader/crosspoint-reader) (`develop` @ `36db317`) — MIT License for original CrossPoint code; combined firmware binaries are distributed under **GPLv3** due to wolfSSL. See [LICENSE](LICENSE) and [licenses/README.md](licenses/README.md).
+- **Upstream Firmware:** [crosspoint-reader/crosspoint-reader](https://github.com/crosspoint-reader/crosspoint-reader) (`develop` @ `5902dbc`) — MIT License for original CrossPoint code; combined firmware binaries are distributed under **GPLv3** due to wolfSSL. See [LICENSE](LICENSE) and [licenses/README.md](licenses/README.md).
 - **Library Tab Visibility Picker:** Ported from [crosspoint-reader/crosspoint-reader#4772](https://github.com/crosspoint-reader/crosspoint-reader/pull/4772) (`kydorn/crosspoint-reader`, `libraryVisibleTabs` + tab-bar gear icon + `TabVisibilityPopup`), adapted to include the Series tab (`DEFAULT_MASK = 0x0F`).
 - **Display & UI SDK:** [Free-Ink/freeink-sdk](https://github.com/Free-Ink/freeink-sdk) (submodule @ `564922d`), including [lucide-icons/lucide](https://github.com/lucide-icons/lucide) (`c81680e`) and [Free-Ink/epdiy](https://github.com/Free-Ink/epdiy) (`76d3793`).
 - **Libraries & Test Tooling:** [ArduinoJson](https://github.com/bblanchon/ArduinoJson), [GoogleTest](https://github.com/google/googletest), [PlatformIO](https://platformio.org/), and [esptool](https://github.com/espressif/esptool).
@@ -45,11 +45,11 @@ Run from PowerShell on Windows (requires Python 3, WSL with `cmake`, `ninja`, `g
 ```powershell
 .\scripts\build-and-test.ps1
 ```
-This regenerates i18n, runs the full GoogleTest/CTest host suite (`1,370` tests), compiles the `x4pro` ESP32-S3 firmware with PlatformIO, validates the image with `esptool --chip esp32s3 image-info`, and writes `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`, `artifacts/SHA256SUMS`, and `artifacts/image-info.txt`.
+This regenerates i18n, runs the full GoogleTest/CTest host suite, compiles the `x4pro` ESP32-S3 firmware with PlatformIO, validates the image with `esptool --chip esp32s3 image-info`, and writes `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`, `artifacts/SHA256SUMS`, and `artifacts/image-info.txt`.
 
 ## Verification Summary
 
-- **Host test suite:** `1,370 / 1,370` passed (all 1,333 upstream tests + 37 custom tests across `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, and `LibraryTabMaskTest`).
+- **Host test suite:** `1,460 / 1,460` passed (upstream tests plus custom tests in `BookStatsFileTest`, `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, and `LibraryTabMaskTest`).
 - **Firmware build:** `pio run -e x4pro` succeeded (`ESP32-S3`, 16 MB flash, 8 MB PSRAM).
 - **Image validation:** `esptool --chip esp32s3 image-info` confirmed valid ESP32-S3 16 MB DIO image, valid checksum, and valid embedded validation hash (see [artifacts/image-info.txt](artifacts/image-info.txt) and [artifacts/SHA256SUMS](artifacts/SHA256SUMS)).
 - **Hardware flashing:** Back up your SD card and device flash before flashing `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`.
