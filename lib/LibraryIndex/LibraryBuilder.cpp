@@ -67,6 +67,35 @@ struct StagedEntry {
 };
 constexpr size_t STAGE_STRIDE = sizeof(StagedEntry);
 
+// Numbers in a file name, without leading zeros: "02 - Dune 0.epub" gives "2 0 ".
+std::string fileNumbers(const StagedEntry& entry) {
+  std::string out;
+  const auto isDigit = [&entry](const size_t i) {
+    return i < entry.record.nameLen && entry.name[i] >= '0' && entry.name[i] <= '9';
+  };
+  for (size_t i = 0; i < entry.record.nameLen; ++i) {
+    if (!isDigit(i)) continue;
+    while (entry.name[i] == '0' && isDigit(i + 1)) ++i;
+    for (; isDigit(i); ++i) out += entry.name[i];
+    out += ' ';
+  }
+  return out;
+}
+
+// For two books with equal title and author. Listing one book twice is harmless, hiding a book is not.
+bool mayBeSameVolume(const StagedEntry& a, const StagedEntry& b) {
+  if (a.seriesLen > 0 && b.seriesLen > 0 &&
+      fold(std::string_view(a.series, a.seriesLen)) != fold(std::string_view(b.series, b.seriesLen))) {
+    return false;
+  }
+  if (a.hasSeriesRank && b.hasSeriesRank) return a.seriesRank == b.seriesRank;
+  const std::string numbersA = fileNumbers(a);
+  const std::string numbersB = fileNumbers(b);
+  if (!numbersA.empty() && !numbersB.empty() && numbersA != numbersB) return false;
+  // Tagging a copy changes its size, but then one of the two has a series number.
+  return a.hasSeriesRank || b.hasSeriesRank || a.record.fileSize == b.record.fileSize;
+}
+
 // Sort array element. Holding a 12-byte key prefix rather than the whole fold
 // keeps this at 14 bytes per book; ties fall back to the ordinal, so the order
 // is total and a rebuild cannot shuffle equal-prefix books between runs.
@@ -1167,7 +1196,7 @@ bool markLibraryIndexDirty() {
 
 bool isLibraryIndexDirty() { return dirtyInMemory || Storage.exists(DIRTY_PATH); }
 
-bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readMetadata) {
+bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readMetadata, const LastReadFn lastRead) {
   const uint32_t startMs = millis();
   uint32_t serviceUnits = 0;
   stats = BuildStats{};
@@ -1461,7 +1490,9 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
       // that share a 12-byte folded-title prefix, so unique titles pay zero I/O.
       if (st.readMetadata) {
         HalFile dedupStage;
-        auto pairBuf = makeUniqueNoThrow<StagedEntry[]>(2);
+        auto pairBuf = makeUniqueNoThrow<StagedEntry[]>(3);
+        // Per kept book: the copy that names its volume, which is not always the copy that stays listed.
+        auto volumeOf = makeUniqueNoThrow<uint16_t[]>(st.books == 0 ? 1 : st.books);
         uint16_t keptCount = 0;
         uint16_t runStart = 0;
         while (runStart < st.books) {
@@ -1470,7 +1501,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
                  memcmp(keys[runStart].key, keys[runEnd].key, sizeof(keys[runStart].key)) == 0) {
             ++runEnd;
           }
-          if (runEnd - runStart == 1 || !pairBuf) {
+          if (runEnd - runStart == 1 || !pairBuf || !volumeOf) {
             for (uint16_t k = runStart; k < runEnd; ++k) order[keptCount++] = keys[k].ordinal;
             runStart = runEnd;
             continue;
@@ -1485,7 +1516,12 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
             return dedupStage.seekSet(off) &&
                    dedupStage.read(reinterpret_cast<uint8_t*>(&out), STAGE_STRIDE) == static_cast<int>(STAGE_STRIDE);
           };
-          const auto isBetter = [](const StagedEntry& cand, const StagedEntry& cur) -> bool {
+          const auto isBetter = [lastRead](const StagedEntry& cand, const StagedEntry& cur) -> bool {
+            if (lastRead != nullptr) {
+              const int64_t candTime = lastRead(cand.pathHash);
+              const int64_t curTime = lastRead(cur.pathHash);
+              if (candTime != curTime) return candTime > curTime;
+            }
             if ((cand.seriesLen > 0) != (cur.seriesLen > 0)) return cand.seriesLen > 0;
             if (cand.hasSeriesRank != cur.hasSeriesRank) return cand.hasSeriesRank != 0;
             if (cand.record.modificationTime != cur.record.modificationTime) {
@@ -1499,6 +1535,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
             serviceBuilder(serviceUnits);
             const uint16_t candOrd = keys[k].ordinal;
             if (!loadStaged(candOrd, pairBuf[0])) {
+              volumeOf[keptCount] = candOrd;
               order[keptCount++] = candOrd;
               continue;
             }
@@ -1524,13 +1561,25 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
                 const uint32_t minSz = std::min(cand.record.fileSize, cur.record.fileSize);
                 if (minSz < 1024u || (maxSz - minSz) > (maxSz / 20u)) continue;
                 if (candAuthor != fold(std::string_view(cur.author, cur.authorLen))) continue;
+                // Volumes of one series can share title, author and size.
+                if (volumeOf[j] != order[j] && !loadStaged(volumeOf[j], pairBuf[2])) continue;
+                const StagedEntry& volume = volumeOf[j] != order[j] ? pairBuf[2] : cur;
+                if (!mayBeSameVolume(cand, volume)) continue;
+                // The stored title key may be cut short.
+                if (cand.record.foldLen > CLIX_FOLD_BYTES - 4 &&
+                    fold(std::string_view(cand.title, cand.titleLen)) != fold(std::string_view(cur.title, cur.titleLen)))
+                  continue;
+                if (cand.hasSeriesRank && !volume.hasSeriesRank) volumeOf[j] = candOrd;
                 if (isBetter(cand, cur)) order[j] = candOrd;
                 duplicate = true;
                 st.duplicatesDropped++;
                 break;
               }
             }
-            if (!duplicate) order[keptCount++] = candOrd;
+            if (!duplicate) {
+              volumeOf[keptCount] = candOrd;
+              order[keptCount++] = candOrd;
+            }
           }
           runStart = runEnd;
         }

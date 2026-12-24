@@ -39,6 +39,7 @@ struct SessionLogEntry {
   uint32_t seconds = 0;
   uint16_t toBp = 0;
   int32_t day = 0;
+  uint32_t pages = 0;
 };
 
 class BookStatsStore : public PersistableStore<BookStatsStore> {
@@ -56,18 +57,40 @@ class BookStatsStore : public PersistableStore<BookStatsStore> {
   std::array<DayStat, 7> week{};
   uint32_t totalSessions = 0;
   bool importedSessions = false;
+  // Set while the file on the card holds stats this session could not load: a save would destroy them.
+  bool saveBlocked = false;
 
   BookStatsStore() = default;
   ~BookStatsStore() = default;
 
   friend class PersistableStore<BookStatsStore>;
 
+  bool setAsideFile();
+  // Retries a failed load and adds what was recorded meanwhile. False while the file stays unreadable.
+  bool recover();
+  // `counted`: the log is already part of these stats, so an entry whose book cannot be told is skipped.
+  bool importLog(SessionLogForEachFn forEach, bool counted);
   static void accumulateDay(std::array<DayStat, 7>& target, int32_t day, uint32_t seconds);
 
  public:
   static const char* getFilePath() { return FILE_PATH; }
 
+  enum class LoadResult : uint8_t { Missing, Loaded, Unreadable };
+
   void clear();
+
+  // Loads the stats file. Unreadable blocks saving until a retry loads it or
+  // rebuildFromLog() runs. A corrupt file is renamed, never deleted, and reported as Missing.
+  LoadResult load();
+
+  bool saveToFile() { return !saveBlocked && PersistableStore<BookStatsStore>::saveToFile(); }
+
+  // Brings time and pages up to what the session log proves, never down. A file that still
+  // cannot be loaded is set aside first.
+  bool rebuildFromLog(SessionLogForEachFn forEach);
+
+  // library::LastReadFn over these stats.
+  static int64_t lastReadByPathHash(uint64_t pathHash);
 
   // Upsert a reading session by path and save once. Ignores empty sessions.
   void recordSession(const std::string& path, const std::string& title, const std::string& author, uint32_t pages,

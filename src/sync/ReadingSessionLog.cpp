@@ -122,7 +122,7 @@ int64_t readingSessionLog::clockNow(bool* fromChip) {
 
 bool readingSessionLog::append(const std::string& document, const std::string& bookPath, const std::string& title,
                                const int64_t startTime, const bool startFromChip, const uint32_t seconds,
-                               const uint16_t startProgressBp, const uint16_t endProgressBp) {
+                               const uint16_t startProgressBp, const uint16_t endProgressBp, const uint32_t pages) {
   if (!isDocumentId(document.c_str())) return false;
   JsonDocument doc;
   doc["doc"] = document;
@@ -134,6 +134,7 @@ bool readingSessionLog::append(const std::string& document, const std::string& b
   doc["title"] = title.substr(0, utf8SafeTruncateBuffer(title.data(), std::min<int>(title.size(), MAX_TITLE_BYTES)));
   doc["path"] = bookPath;
   if (startFromChip) doc["clk"] = 1;
+  if (pages > 0) doc["pages"] = pages;
   // One spare byte in front for a newline that ends an unfinished line already in the log.
   const auto buffer = makeUniqueNoThrow<char[]>(MAX_LINE + 2);
   if (!buffer) return false;
@@ -315,6 +316,7 @@ bool readingSessionLog::forEach(void (*visit)(const SessionLogEntry&, void*), vo
     return false;
   }
   char* const line = lineBuffer.get();
+  const int64_t now = clockNow();
 
   size_t offset = 0;
   uint32_t lineCount = 0;
@@ -345,6 +347,12 @@ bool readingSessionLog::forEach(void (*visit)(const SessionLogEntry&, void*), vo
     entry.seconds = seconds;
     entry.toBp = std::min<uint16_t>(doc["to"] | static_cast<uint16_t>(0), 10000u);
     entry.day = localSec > 0 ? static_cast<int32_t>(localSec / 86400) : 0;
+    entry.pages = doc["pages"] | 0u;
+    // Measured with a clock that ran ahead: the time counts, the date does not.
+    if (now > 0 && start + seconds > now + MAX_FUTURE_SECONDS) {
+      entry.start = 0;
+      entry.day = 0;
+    }
     visit(entry, ctx);
   }
 

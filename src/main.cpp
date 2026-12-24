@@ -801,7 +801,7 @@ void setup() {
   // UTC-offset setting on first boot after the update).
   timezones::applyToClock();
   RECENT_BOOKS.loadFromFile();
-  if (BOOK_STATS.loadFromFile() || !Storage.exists(BookStatsStore::FILE_PATH)) {
+  if (BOOK_STATS.load() != BookStatsStore::LoadResult::Unreadable) {
     BOOK_STATS.importSessionLogOnce(&readingSessionLog::forEach);
   }
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));

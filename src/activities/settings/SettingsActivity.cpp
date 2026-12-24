@@ -16,6 +16,7 @@
 
 #include "AboutActivity.h"
 #include "BleSettingsActivity.h"
+#include "BookStatsStore.h"
 #include "ButtonRemapActivity.h"
 #include "ClearCacheActivity.h"
 #include "ClockSettingsActivity.h"
@@ -33,6 +34,7 @@
 #include "SettingsList.h"
 #include "SilentRestart.h"
 #include "StatusBarSettingsActivity.h"
+#include "sync/ReadingSessionLog.h"
 #include "TextSettingsActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
@@ -200,6 +202,7 @@ void SettingsActivity::rebuildSettings() {
 
   addAction(SettingsSection::Library, StrId::STR_LIBRARY_REBUILD, SettingAction::RefreshLibrary);
   addAction(SettingsSection::Library, StrId::STR_BROWSE_SERIES, SettingAction::BrowseSeries);
+  addAction(SettingsSection::Library, StrId::STR_STATS_REBUILD, SettingAction::RebuildReadingStats);
 
   addAction(SettingsSection::Network, StrId::STR_WIFI_NETWORKS, SettingAction::Network);
   if (bleturner::status().compiledIn) {
@@ -467,7 +470,8 @@ void SettingsActivity::toggleSelectedSetting() {
         RenderLock lock;
         GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
         library::BuildStats stats;
-        const bool ok = library::buildLibraryIndex("/", stats, SETTINGS.libraryUseMetadata != 0);
+        const bool ok = library::buildLibraryIndex("/", stats, SETTINGS.libraryUseMetadata != 0,
+                                                   &BookStatsStore::lastReadByPathHash);
         if (!ok) LOG_ERR("SET", "library index build failed");
         GUI.drawPopup(renderer, ok ? tr(STR_LIBRARY_REBUILD_DONE) : tr(STR_LIBRARY_REBUILD_FAILED));
         delay(1000);
@@ -477,6 +481,15 @@ void SettingsActivity::toggleSelectedSetting() {
       case SettingAction::BrowseSeries:
         activityManager.goToLibrary(/*openSeries=*/true);
         break;
+      case SettingAction::RebuildReadingStats: {
+        RenderLock lock;
+        GUI.drawPopup(renderer, tr(STR_STATS_REBUILDING));
+        const bool ok = BOOK_STATS.rebuildFromLog(&readingSessionLog::forEach);
+        GUI.drawPopup(renderer, ok ? tr(STR_STATS_REBUILD_DONE) : tr(STR_STATS_REBUILD_FAILED));
+        delay(1000);
+        requestUpdate();
+        break;
+      }
       case SettingAction::CheckForUpdates:
         startActivityForResult(std::make_unique<OtaUpdateActivity>(renderer, mappedInput), resultHandler);
         break;

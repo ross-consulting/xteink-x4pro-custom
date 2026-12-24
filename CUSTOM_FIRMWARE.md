@@ -21,7 +21,8 @@ This repository is built directly on top of the following open-source projects, 
   - Summary strip showing total sessions and tracked books.
   - Scrollable **Top Books** breakdown ranked by reading time, with proportional horizontal share bars (`fui::progressBar`), **Finished** / `%` / **Not on card** status badges, and tap-to-open directly into the reader.
 - **Historical Session Backfill & Persistence (`BookStatsStore`):**
-  - Automatically performs a one-time backfill from existing `/.crosspoint/reading_sessions.jsonl` history on first boot (reconciling moved/renamed books, avoiding double-counting, rolling back atomically on I/O or OOM failure, and never overwriting an unreadable `book_stats.json`).
+  - Automatically performs a one-time backfill from existing `/.crosspoint/reading_sessions.jsonl` history on first boot (reconciling moved/renamed books, avoiding double-counting, rolling back atomically on I/O or OOM failure, and never overwriting an unreadable `book_stats.json`: saving pauses until it loads again, and a corrupt file is kept as `book_stats.unreadable<N>.json` while stats are rebuilt from the session log).
+  - `Settings > Library > Rebuild Reading Stats` restores reading time and, for sessions logged from this version on, page counts from the session log. It never lowers stored time or page counts. Sessions under 10 seconds are not in the log.
   - Persistent per-book and overall store (`/.crosspoint/book_stats.json`, up to 500 live records + persisted `retired` eviction totals + rolling 7-day daily totals).
   - Tracks **completed books** (deduplicated per path), **forward page turns** (taps, queued multi-turns, and Bluetooth remote page turns), **active reading time** (offline-clock safe), and **book progress**, automatically updating/merging stats on file and directory moves/renames (`/Read` auto-move, File Browser, Web Server, and WebDAV).
 

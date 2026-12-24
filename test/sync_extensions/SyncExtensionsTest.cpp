@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "sync/BookmarkSync.h"
+#include "BookStatsStore.h"
 #include "sync/ReadingSessionLog.h"
 #include "sync/SyncEngine.h"
 #include "sync/SyncRequest.h"
@@ -384,12 +385,34 @@ void summaryIsCutOnCharacterBoundary() {
 }
 }  // namespace
 
+void sessionLogStreamsPagesAndDropsFutureDates() {
+  fake::files.erase("/.crosspoint/reading_sessions.jsonl");
+  const std::string document(32, 'b');
+  assert(readingSessionLog::append(document, "/a.epub", "A", 1700000000, false, 600, 0, 100, 25));
+  assert(readingSessionLog::append(document, "/a.epub", "A", 1700010000, false, 60, 100, 100));
+  assert(readingSessionLog::append(document, "/a.epub", "A", fake::now + 3600, false, 600, 100, 200, 7));
+
+  std::vector<SessionLogEntry> entries;
+  assert(readingSessionLog::forEach(
+      [](const SessionLogEntry& entry, void* out) {
+        static_cast<std::vector<SessionLogEntry>*>(out)->push_back(entry);
+      },
+      &entries));
+  assert(entries.size() == 3);
+  assert(entries[0].pages == 25 && entries[0].start == 1700000000 && entries[0].day > 0);
+  assert(entries[1].pages == 0);
+  // A session from a clock that ran ahead keeps its time and pages, not its date.
+  assert(entries[2].seconds == 600 && entries[2].pages == 7);
+  assert(entries[2].start == 0 && entries[2].day == 0);
+}
+
 int main() {
   fake::syncHeap = 100000;  // room for the heap transfer buffer and TLS
   localDeletionIsRemembered();
   bookmarksMerge();
   engineGatesEveryUpload();
   sessionsUploadOnce();
+  sessionLogStreamsPagesAndDropsFutureDates();
   summaryIsCutOnCharacterBoundary();
   puts("Sync extension tests passed");
 }

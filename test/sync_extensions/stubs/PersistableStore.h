@@ -1,4 +1,5 @@
 #pragma once
+#include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 
@@ -16,4 +17,11 @@ struct PersistableStoreBase {
     if (found == fake::files.end()) return false;
     return !deserializeJson(doc, std::string(found->second->bytes.begin(), found->second->bytes.end()));
   }
+};
+
+// Enough to declare BookStatsStore; these tests never load or save it.
+template <typename T>
+class PersistableStore : public PersistableStoreBase {
+ public:
+  bool saveToFile() { return true; }
 };

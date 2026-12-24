@@ -808,6 +808,107 @@ TEST_F(LibraryBuilderTest, SkipsXteinkStockSystemFoldersAndNoticeTxts) {
   EXPECT_TRUE(isLibraryBookFile("/Books/real.epub"));
 }
 
+TEST_F(LibraryBuilderTest, KeepsVolumesWithSameTitleButDifferentSeriesRank) {
+  fake::reset();
+  bookMetadata.clear();
+  fake::add("/Manga/v1/vol.epub", std::string(4000, 'a'), 100);
+  fake::add("/Manga/v2/vol.epub", std::string(4000, 'b'), 200);
+  bookMetadata["/Manga/v1/vol.epub"] = {"Berserk", "Kentaro Miura", true, "Berserk", 1.0f};
+  bookMetadata["/Manga/v2/vol.epub"] = {"Berserk", "Kentaro Miura", true, "Berserk", 2.0f};
+
+  BuildStats stats;
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(stats.books, 2u);
+  EXPECT_EQ(stats.duplicatesDropped, 0u);
+
+  // The same volume twice is still one book.
+  bookMetadata["/Manga/v2/vol.epub"] = {"Berserk", "Kentaro Miura", true, "Berserk", 1.0f};
+  fake::reset();
+  fake::add("/Manga/v1/vol.epub", std::string(4000, 'a'), 100);
+  fake::add("/Manga/v2/vol.epub", std::string(4000, 'b'), 200);
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(stats.books, 1u);
+  EXPECT_EQ(stats.duplicatesDropped, 1u);
+}
+
+TEST_F(LibraryBuilderTest, UnnumberedCopyDoesNotAbsorbTwoVolumes) {
+  fake::reset();
+  bookMetadata.clear();
+  fake::add("/a/vol.epub", std::string(4000, 'a'), 100);
+  fake::add("/b/vol.epub", std::string(4000, 'b'), 200);
+  fake::add("/c/vol.epub", std::string(4000, 'c'), 300);
+  bookMetadata["/a/vol.epub"] = {"Berserk", "Kentaro Miura", true, "Berserk", 1.0f};
+  bookMetadata["/b/vol.epub"] = {"Berserk", "Kentaro Miura", true, "", std::nullopt};
+  bookMetadata["/c/vol.epub"] = {"Berserk", "Kentaro Miura", true, "Berserk", 2.0f};
+
+  BuildStats stats;
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true, [](const uint64_t hash) -> int64_t {
+    constexpr std::string_view reading = "/b/vol.epub";
+    return hash == clixPathHash(reading.data(), reading.size()) ? 1000 : 0;
+  }));
+  EXPECT_EQ(stats.books, 2u);
+}
+
+TEST_F(LibraryBuilderTest, UnnumberedVolumesNeedMatchingFiles) {
+  fake::reset();
+  bookMetadata.clear();
+  fake::add("/w/Berserk 00.xtc", std::string(4000, 'z'), 100);
+  fake::add("/x/Berserk 01.xtc", std::string(4000, 'a'), 100);
+  fake::add("/y/Berserk 02.xtc", std::string(4000, 'b'), 200);
+  fake::add("/p/plain.epub", std::string(4000, 'c'), 100);
+  fake::add("/q/plain.epub", std::string(4040, 'd'), 200);
+  fake::add("/r/plain.epub", std::string(4040, 'd'), 300);
+  for (const char* path :
+       {"/w/Berserk 00.xtc", "/x/Berserk 01.xtc", "/y/Berserk 02.xtc", "/p/plain.epub", "/q/plain.epub", "/r/plain.epub"}) {
+    bookMetadata[path] = {"Berserk", "Kentaro Miura", true, "", std::nullopt};
+  }
+
+  BuildStats stats;
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(stats.books, 5u);
+  EXPECT_EQ(stats.duplicatesDropped, 1u);
+}
+
+TEST_F(LibraryBuilderTest, KeepsBooksWhoseLongTitlesDifferPastTheSortKey) {
+  fake::reset();
+  bookMetadata.clear();
+  const std::string shared(100, 't');
+  fake::add("/a/one.epub", std::string(4000, 'a'), 100);
+  fake::add("/b/two.epub", std::string(4000, 'b'), 200);
+  bookMetadata["/a/one.epub"] = {shared + " part one", "Someone", true, "", std::nullopt};
+  bookMetadata["/b/two.epub"] = {shared + " part two", "Someone", true, "", std::nullopt};
+
+  BuildStats stats;
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(stats.books, 2u);
+  EXPECT_EQ(stats.duplicatesDropped, 0u);
+}
+
+TEST_F(LibraryBuilderTest, DeduplicationKeepsTheCopyBeingRead) {
+  fake::reset();
+  bookMetadata.clear();
+  fake::add("/Old/book.epub", std::string(4000, 'a'), 100);
+  fake::add("/New/book.epub", std::string(4040, 'b'), 200);
+  bookMetadata["/Old/book.epub"] = {"Dune", "Frank Herbert", true, "", std::nullopt};
+  bookMetadata["/New/book.epub"] = {"Dune", "Frank Herbert", true, "Dune Chronicles", 1.0f};
+
+  BuildStats stats;
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true, [](const uint64_t hash) -> int64_t {
+    constexpr std::string_view reading = "/Old/book.epub";
+    return hash == clixPathHash(reading.data(), reading.size()) ? 1000 : 0;
+  }));
+  EXPECT_EQ(stats.duplicatesDropped, 1u);
+
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  ASSERT_EQ(index.bookCount(), 1u);
+  ClixRecord rec{};
+  std::string path;
+  ASSERT_TRUE(index.readRecord(0, rec));
+  ASSERT_TRUE(index.readPath(rec, path));
+  EXPECT_EQ(path, "/Old/book.epub");
+}
+
 TEST_F(LibraryBuilderTest, DeduplicatesSameBookMetadataAcrossFolders) {
   fake::reset();
   bookMetadata.clear();

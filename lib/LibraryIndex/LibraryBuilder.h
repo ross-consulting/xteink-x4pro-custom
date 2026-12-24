@@ -58,6 +58,10 @@ struct BuildStats {
   bool dedupDegraded = false;
 };
 
+// Time the book at this path hash (clixPathHash of its full path) was last read;
+// 0 when never read.
+using LastReadFn = int64_t (*)(uint64_t pathHash);
+
 // Walk `rootPath`, write `/.crosspoint/library.idx`, and report what happened.
 // The previous index, including its monotonic "recently added" counter, is read
 // internally so callers cannot accidentally split one rebuild state across two
@@ -66,7 +70,10 @@ struct BuildStats {
 // book over its filename. It reads an existing cache when available; otherwise
 // it stops the normal EPUB parser at the end of <metadata>, before the manifest,
 // without building the reader's spine, TOC, CSS, or section caches.
-bool buildLibraryIndex(const char* rootPath, BuildStats& stats, bool readMetadata = false);
+// `lastRead` picks which copy of a duplicated book stays listed: the one read
+// most recently, because reading progress belongs to the copy's path.
+bool buildLibraryIndex(const char* rootPath, BuildStats& stats, bool readMetadata = false,
+                       LastReadFn lastRead = nullptr);
 
 // Live index path, shared by the builder and activity.
 const char* libraryIndexPath();

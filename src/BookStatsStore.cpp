@@ -1,5 +1,6 @@
 #include "BookStatsStore.h"
 
+#include <LibraryFormat.h>
 #include <Logging.h>
 
 #include <algorithm>
@@ -47,6 +48,8 @@ void BookStatsStore::recordSession(const std::string& path, const std::string& t
     return;
   }
 
+  if (saveBlocked) recover();
+
   const uint16_t clampedProgress = completed ? 10000u : std::min<uint16_t>(progressBp, 10000u);
 
   auto it = std::find_if(stats.begin(), stats.end(), [&path](const BookStat& s) { return s.path == path; });
@@ -91,17 +94,23 @@ void BookStatsStore::recordSession(const std::string& path, const std::string& t
   if (seconds >= MIN_SESSION_SECONDS) {
     totalSessions++;
   }
+  // A slot dated after a session that just ended came from a clock that ran ahead.
+  if (localDay > 0 && week[localDay % 7].day > localDay) week[localDay % 7] = {};
   accumulateDay(week, localDay, seconds);
 
   saveToFile();
 }
 
 bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
-  if (importedSessions) return true;
+  return importedSessions || importLog(forEach, false);
+}
+
+bool BookStatsStore::importLog(const SessionLogForEachFn forEach, const bool counted) {
   if (!forEach) return false;
 
   struct ImportSlot {
     uint32_t seconds = 0;
+    uint32_t pages = 0;
     int64_t latestEndTs = 0;
     uint16_t latestBp = 0;
   };
@@ -119,9 +128,16 @@ bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
     ImportSlot* slots;
     std::array<DayStat, 7> importedWeek{};
     uint64_t overflowSeconds = 0;
+    uint64_t overflowPages = 0;
     uint32_t importedSessions = 0;
     bool sawAny = false;
+    size_t knownRows = 0;  // rows that existed before this import
+    bool counted = false;
+    bool evicted = false;
   } ctx{&working, slots.get()};
+  ctx.knownRows = stats.size();
+  ctx.counted = counted;
+  ctx.evicted = retired.books > 0;
 
   const auto visit = [](const SessionLogEntry& entry, void* user) {
     auto& c = *static_cast<ImportCtx*>(user);
@@ -135,6 +151,7 @@ bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
 
     if (!entry.path || entry.path[0] == '\0') {
       c.overflowSeconds += entry.seconds;
+      c.overflowPages += entry.pages;
       return;
     }
 
@@ -148,6 +165,9 @@ bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
 
     // Reconcile moved/renamed books (e.g., finished books moved into /Read)
     // by matching a unique existing row with the same filename or title.
+    // Rows made by this import are other logged paths, possibly other volumes.
+    const auto knownEnd = list.begin() + static_cast<std::ptrdiff_t>(c.knownRows);
+    bool ambiguous = false;
     if (it == list.end()) {
       const char* slash = std::strrchr(entry.path, '/');
       const char* base = slash ? slash + 1 : entry.path;
@@ -155,7 +175,7 @@ bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
       if (baseLen > 0) {
         auto match = list.end();
         int matches = 0;
-        for (auto cand = list.begin(); cand != list.end(); ++cand) {
+        for (auto cand = list.begin(); cand != knownEnd; ++cand) {
           const size_t cs = cand->path.find_last_of('/');
           const char* candBase = cs == std::string::npos ? cand->path.c_str() : cand->path.c_str() + cs + 1;
           if (std::strcmp(candBase, base) == 0) {
@@ -164,31 +184,37 @@ bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
           }
         }
         if (matches == 1) it = match;
+        ambiguous = matches > 1;
       }
       if (it == list.end() && entry.title && entry.title[0] != '\0') {
         auto match = list.end();
         int matches = 0;
-        for (auto cand = list.begin(); cand != list.end(); ++cand) {
+        for (auto cand = list.begin(); cand != knownEnd; ++cand) {
           if (cand->title == entry.title) {
             match = cand;
             if (++matches > 1) break;
           }
         }
         if (matches == 1) it = match;
+        ambiguous = ambiguous || matches > 1;
       }
     }
+    if (it == list.end() && c.counted && (ambiguous || c.evicted)) return;
 
     if (it != list.end()) {
       const size_t idx = static_cast<size_t>(it - list.begin());
+      // A known book was marked finished when that happened; 98% in the log does not prove it.
+      const bool settled = c.counted && idx < c.knownRows;
       auto& slot = c.slots[idx];
       slot.seconds += entry.seconds;
+      slot.pages += entry.pages;
       if (bp > 0 && endTs >= slot.latestEndTs) {
         slot.latestEndTs = endTs;
-        slot.latestBp = bp;
+        slot.latestBp = settled ? std::min<uint16_t>(entry.toBp, 10000u) : bp;
       } else if (endTs > slot.latestEndTs) {
         slot.latestEndTs = endTs;
       }
-      it->completed = it->completed || done;
+      it->completed = it->completed || (done && !settled);
       if (it->title.empty() && entry.title && entry.title[0] != '\0') {
         it->title = truncateUtf8(entry.title, MAX_TITLE_BYTES);
       }
@@ -197,6 +223,7 @@ bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
 
     if (list.size() >= MAX_STATS) {
       c.overflowSeconds += entry.seconds;
+      c.overflowPages += entry.pages;
       return;
     }
 
@@ -212,6 +239,7 @@ bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
     const size_t idx = list.size();
     list.push_back(std::move(stat));
     c.slots[idx].seconds = entry.seconds;
+    c.slots[idx].pages = entry.pages;
     c.slots[idx].latestEndTs = endTs;
     c.slots[idx].latestBp = bp;
   };
@@ -225,6 +253,7 @@ bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
     if (slot.seconds > working[i].activeSeconds) {
       working[i].activeSeconds = slot.seconds;
     }
+    working[i].pagesRead = std::max(working[i].pagesRead, slot.pages);
     if (working[i].completed) {
       working[i].progressBp = 10000u;
     } else if (slot.latestBp > 0 && (working[i].progressBp == 0 || slot.latestEndTs >= working[i].lastReadTimestamp)) {
@@ -235,13 +264,15 @@ bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
     }
   }
 
-  const uint64_t prevRetiredSeconds = retired.seconds;
+  const StatTotals prevRetired = retired;
+  const bool prevImported = importedSessions;
   const uint32_t prevSessions = totalSessions;
   const auto prevWeek = week;
   std::vector<BookStat> prevStats = std::move(stats);
 
   stats = std::move(working);
   retired.seconds = std::max(retired.seconds, ctx.overflowSeconds);
+  retired.pages = std::max(retired.pages, ctx.overflowPages);
   totalSessions = std::max(totalSessions, ctx.importedSessions);
   for (size_t i = 0; i < week.size(); ++i) {
     if (ctx.importedWeek[i].day > week[i].day) {
@@ -255,20 +286,31 @@ bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
   if (ctx.sawAny || !stats.empty()) {
     if (!saveToFile()) {
       stats = std::move(prevStats);
-      retired.seconds = prevRetiredSeconds;
+      retired = prevRetired;
       totalSessions = prevSessions;
       week = prevWeek;
-      importedSessions = false;
+      importedSessions = prevImported;
       return false;
     }
   }
   return true;
 }
 
+int64_t BookStatsStore::lastReadByPathHash(const uint64_t pathHash) {
+  for (const auto& s : getInstance().stats) {
+    // A book read while no clock was set still counts as read.
+    if (library::clixPathHash(s.path.data(), s.path.size()) == pathHash) {
+      return std::max<int64_t>(1, s.lastReadTimestamp);
+    }
+  }
+  return 0;
+}
+
 void BookStatsStore::updatePath(const std::string& oldPath, const std::string& newPath) {
   if (oldPath.empty() || newPath.empty() || oldPath == newPath) {
     return;
   }
+  if (saveBlocked) recover();
 
   const std::string oldPrefix = oldPath.back() == '/' ? oldPath : oldPath + "/";
   const std::string newPrefix = newPath.back() == '/' ? newPath : newPath + "/";

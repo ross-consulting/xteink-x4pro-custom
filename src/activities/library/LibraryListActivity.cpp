@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "BookStatsStore.h"
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
@@ -158,7 +159,8 @@ void LibraryListActivity::onExit() {
 
 bool LibraryListActivity::rebuildIndex() {
   library::BuildStats stats;
-  const bool ok = library::buildLibraryIndex("/", stats, SETTINGS.libraryUseMetadata != 0);
+  const bool ok =
+      library::buildLibraryIndex("/", stats, SETTINGS.libraryUseMetadata != 0, &BookStatsStore::lastReadByPathHash);
   if (!ok) {
     LOG_ERR("LIB", "index build failed");
     return false;

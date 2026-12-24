@@ -18,6 +18,7 @@
 #include <cstring>
 #include <vector>
 
+#include "BookStatsStore.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "HapticFeedback.h"
@@ -81,7 +82,8 @@ void HomeActivity::fillCoverGridFromLibrary() {
     index.close();
     GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
     library::BuildStats stats;
-    if (!library::buildLibraryIndex("/", stats, SETTINGS.libraryUseMetadata != 0) ||
+    if (!library::buildLibraryIndex("/", stats, SETTINGS.libraryUseMetadata != 0,
+                                    &BookStatsStore::lastReadByPathHash) ||
         !index.open(library::libraryIndexPath())) {
       LOG_ERR("HOME", "Cannot populate cover grid from library");
       return;

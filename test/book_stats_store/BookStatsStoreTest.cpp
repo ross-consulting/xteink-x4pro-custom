@@ -4,6 +4,9 @@
 
 #include "BookStatsStore.h"
 
+// Loading is covered by BookStatsFileTest; nothing here blocks saving.
+bool BookStatsStore::recover() { return true; }
+
 namespace {
 
 class BookStatsStoreTest : public ::testing::Test {

@@ -53,6 +53,19 @@ class PersistableStoreBase {
   // does not exist (expected on first boot); logs on read/parse failure.
   static bool readDocFromFile(const char* path, JsonDocument& doc);
 
+  enum class DocRead : uint8_t {
+    Missing,
+    Loaded,
+    Unreadable,  // SD error or out of memory: the file may be good
+    Corrupt,     // read completely, but not valid JSON
+  };
+  // Parses from the card without holding the file in RAM, so unlike readDocFromFile() it has no
+  // size limit. Reads the backup when a power cut left no good file at path.
+  static DocRead streamDocFromFile(const char* path, JsonDocument& doc);
+
+  // Prefers PSRAM, so a large document does not use up internal RAM.
+  static ArduinoJson::Allocator* documentAllocator();
+
  protected:
   /**
    * Helper function for extracting an obfuscated password from a JSON value.
@@ -101,7 +114,7 @@ class PersistableStore : public PersistableStoreBase {
 
   bool saveToFile() const {
     std::lock_guard<std::mutex> lock(storeMutex);
-    JsonDocument doc;
+    JsonDocument doc(documentAllocator());
     static_cast<const T*>(this)->toJson(doc);
     if (doc.overflowed()) {
       LOG_ERR("PERSIST", "JSON document overflowed while saving %s", T::getFilePath());
