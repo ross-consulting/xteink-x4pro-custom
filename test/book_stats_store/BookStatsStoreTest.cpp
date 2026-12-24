@@ -151,7 +151,7 @@ TEST_F(BookStatsStoreTest, UpdatePathMovesFolderPrefix) {
 
 TEST_F(BookStatsStoreTest, ImportsSessionLogIntoEmptyStore) {
   const auto feed = [](void (*visit)(const SessionLogEntry&, void*), void* ctx) -> bool {
-    SessionLogEntry e1{"/books/dune.epub", "Dune", 1797100000, 600, 9850, 20005};
+    SessionLogEntry e1{"/books/dune.epub", "Dune", 1797100000, 600, 10000, 20005};
     SessionLogEntry e2{"/books/hobbit.epub", "The Hobbit", 1797101000, 420, 4500, 20006};
     SessionLogEntry e3{"", "Orphan", 1797102000, 180, 1000, 20006};
     visit(e1, ctx);
@@ -325,6 +325,33 @@ TEST_F(BookStatsStoreTest, FailedImportRollsBackStagingState) {
   EXPECT_EQ(BOOK_STATS.getStats().size(), 1u);  // /new.epub rolled back
   EXPECT_EQ(BOOK_STATS.getStats()[0].path, "/keep.epub");
   EXPECT_EQ(BOOK_STATS.saveCount, 0);
+}
+
+TEST_F(BookStatsStoreTest, MarksFinishedAndUnfinished) {
+  BOOK_STATS.recordSession("/a.epub", "A", "", 1, 60, 1000, false, 4000);
+  EXPECT_TRUE(BOOK_STATS.setCompleted("/a.epub", true));
+  EXPECT_EQ(BOOK_STATS.totals().completed, 1u);
+  EXPECT_TRUE(BOOK_STATS.setCompleted("/a.epub", false));
+  EXPECT_EQ(BOOK_STATS.totals().completed, 0u);
+  BOOK_STATS.recordSession("/a.epub", "A", "", 1, 60, 2000, false, 500);
+  EXPECT_EQ(BOOK_STATS.find("/a.epub")->progressBp, 500u);
+  EXPECT_FALSE(BOOK_STATS.setCompleted("/none.epub", true));
+}
+
+TEST_F(BookStatsStoreTest, KeepsPaceAcrossSaveAndMove) {
+  BOOK_STATS.recordSession("/a.epub", "A", "", 1, 60, 1000, false, 100, 0, {100, 600});
+  BOOK_STATS.recordSession("/a.epub", "A", "", 1, 60, 1000, false, 200, 0, {50, 300});
+  BOOK_STATS.recordSession("/a.epub", "A", "", 1, 60, 1000, false, 200, 0, {-5, 300});
+  BOOK_STATS.recordSession("/b.epub", "B", "", 1, 60, 1000, false, 200, 0, {10, 30});
+  JsonDocument doc;
+  BOOK_STATS.toJson(doc);
+  BOOK_STATS.clear();
+  ASSERT_TRUE(BOOK_STATS.fromJson(doc.as<JsonVariantConst>()));
+  BOOK_STATS.updatePath("/b.epub", "/a.epub");
+  const BookStat* stat = BOOK_STATS.find("/a.epub");
+  ASSERT_NE(stat, nullptr);
+  EXPECT_EQ(stat->pace.progressBp, 160);
+  EXPECT_EQ(stat->pace.seconds, 930u);
 }
 
 }  // namespace

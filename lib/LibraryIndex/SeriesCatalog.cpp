@@ -14,6 +14,8 @@ std::string_view trimAscii(std::string_view sv) {
 }
 }  // namespace
 
+std::string SeriesCatalog::keyFor(const std::string_view series) { return fold(trimAscii(series)); }
+
 void SeriesCatalog::clear() {
   groups.clear();
   groupIndex.clear();

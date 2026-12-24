@@ -20,6 +20,12 @@ std::string truncateUtf8(const std::string& s, const size_t maxBytes) {
   }
   return s.substr(0, len);
 }
+
+void addPace(ReadingPace& total, const ReadingPace& pace) {
+  if (pace.progressBp <= 0 || pace.seconds == 0) return;
+  total.progressBp += pace.progressBp;
+  total.seconds += pace.seconds;
+}
 }  // namespace
 
 void BookStatsStore::accumulateDay(std::array<DayStat, 7>& target, const int32_t day, const uint32_t seconds) {
@@ -43,7 +49,8 @@ void BookStatsStore::clear() {
 
 void BookStatsStore::recordSession(const std::string& path, const std::string& title, const std::string& author,
                                    const uint32_t pages, const uint32_t seconds, const int64_t timestamp,
-                                   const bool completed, const uint16_t progressBp, const int32_t localDay) {
+                                   const bool completed, const uint16_t progressBp, const int32_t localDay,
+                                   const ReadingPace& pace) {
   if (path.empty() || (pages == 0 && seconds == 0 && !completed)) {
     return;
   }
@@ -56,6 +63,7 @@ void BookStatsStore::recordSession(const std::string& path, const std::string& t
   if (it != stats.end()) {
     it->pagesRead += pages;
     it->activeSeconds += seconds;
+    addPace(it->pace, pace);
     it->completed = it->completed || completed;
     it->lastReadTimestamp = std::max(it->lastReadTimestamp, timestamp);
     if (it->completed) {
@@ -88,6 +96,7 @@ void BookStatsStore::recordSession(const std::string& path, const std::string& t
     stat.lastReadTimestamp = timestamp;
     stat.progressBp = clampedProgress;
     stat.completed = completed;
+    addPace(stat.pace, pace);
     stats.push_back(std::move(stat));
   }
 
@@ -99,6 +108,25 @@ void BookStatsStore::recordSession(const std::string& path, const std::string& t
   accumulateDay(week, localDay, seconds);
 
   saveToFile();
+}
+
+const BookStat* BookStatsStore::find(const std::string& path) const {
+  const auto it = std::find_if(stats.begin(), stats.end(), [&path](const BookStat& s) { return s.path == path; });
+  return it != stats.end() ? &*it : nullptr;
+}
+
+bool BookStatsStore::setCompleted(const std::string& path, const bool completed) {
+  if (saveBlocked) recover();
+  const auto it = std::find_if(stats.begin(), stats.end(), [&path](const BookStat& s) { return s.path == path; });
+  if (it == stats.end()) return false;
+  const bool wasCompleted = it->completed;
+  const uint16_t oldProgress = it->progressBp;
+  it->completed = completed;
+  it->progressBp = completed ? 10000u : 0u;
+  if (saveToFile()) return true;
+  it->completed = wasCompleted;
+  it->progressBp = oldProgress;
+  return false;
 }
 
 bool BookStatsStore::importSessionLogOnce(const SessionLogForEachFn forEach) {
@@ -333,6 +361,7 @@ void BookStatsStore::updatePath(const std::string& oldPath, const std::string& n
     if (newIt != stats.end() && newIt != oldIt) {
       newIt->pagesRead += oldIt->pagesRead;
       newIt->activeSeconds += oldIt->activeSeconds;
+      addPace(newIt->pace, oldIt->pace);
       newIt->completed = newIt->completed || oldIt->completed;
       newIt->lastReadTimestamp = std::max(newIt->lastReadTimestamp, oldIt->lastReadTimestamp);
       newIt->progressBp = newIt->completed ? 10000u : std::max(newIt->progressBp, oldIt->progressBp);
@@ -408,6 +437,10 @@ void BookStatsStore::toJson(JsonDocument& doc) const {
     obj["last_read_timestamp"] = s.lastReadTimestamp;
     if (s.progressBp > 0) obj["progress_bp"] = s.progressBp;
     obj["completed"] = s.completed;
+    if (s.pace.seconds > 0) {
+      obj["pace_bp"] = s.pace.progressBp;
+      obj["pace_seconds"] = s.pace.seconds;
+    }
   }
 }
 
@@ -455,6 +488,7 @@ bool BookStatsStore::fromJson(JsonVariantConst doc) {
       stat.completed = item["completed"] | false;
       const uint16_t bp = item["progress_bp"] | static_cast<uint16_t>(0);
       stat.progressBp = stat.completed ? 10000u : std::min<uint16_t>(bp, 10000u);
+      addPace(stat.pace, {item["pace_bp"] | static_cast<int32_t>(0), item["pace_seconds"] | 0u});
       stats.push_back(std::move(stat));
     }
     return true;

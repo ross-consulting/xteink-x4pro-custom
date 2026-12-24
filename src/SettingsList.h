@@ -311,6 +311,7 @@ inline bool isHiddenOnDevice(const SettingInfo& s) {
     case StrId::STR_EDGE_LIGHT_SWIPES:
       return !Frontlight.present();
     case StrId::STR_WARMTH:
+    case StrId::STR_NIGHT_WARMTH:
       return !Frontlight.present() || !Frontlight.hasColorTemperature();
     // Persisted on every button board, but only the X3/X4 renderer uses it.
     case StrId::STR_SUNLIGHT_FADING_FIX:

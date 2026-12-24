@@ -11,6 +11,9 @@ namespace library {
 
 class SeriesCatalog {
  public:
+  // Books with equal keys are in one series. Empty for a blank name.
+  static std::string keyFor(std::string_view series);
+
   void clear();
   void add(std::string_view series, std::optional<float> rank, uint16_t ordinal);
   void finish();

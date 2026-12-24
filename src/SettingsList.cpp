@@ -159,6 +159,16 @@ constexpr SettingDef SETTINGS_TABLE[] = {
     // Night mode = inverted output polarity everywhere (ActivityManager
     // applies it to every activity), so it lives in the Display category.
     toggle(StrId::STR_NIGHT_MODE, &S::screenInverted, "screenInverted", StrId::STR_CAT_DISPLAY),
+    // Label order = night_schedule bits.
+    choice(StrId::STR_NIGHT_SCHEDULE, &S::nightScheduleMode,
+           LABELS<StrId::STR_STATE_OFF, StrId::STR_NIGHT_MODE, StrId::STR_NIGHT_WARM_LIGHT, StrId::STR_NIGHT_BOTH>,
+           "nightScheduleMode", StrId::STR_CAT_DISPLAY),
+    value(StrId::STR_NIGHT_START, &S::nightStartHour, {0, 23, 1}, "nightStartHour", StrId::STR_CAT_DISPLAY),
+    value(StrId::STR_NIGHT_END, &S::nightEndHour, {0, 23, 1}, "nightEndHour", StrId::STR_CAT_DISPLAY),
+    value(StrId::STR_NIGHT_WARMTH, &S::nightWarmth, {0, 100, 5}, "nightWarmth", StrId::STR_CAT_DISPLAY),
+    value(StrId::STR_NIGHT_SCHEDULE, &S::nightScheduleApplied, {0, 3, 1}, "nightScheduleApplied", StrId::STR_NONE_OPT,
+          WEB_HIDDEN),
+    value(StrId::STR_WARMTH, &S::dayWarmth, {0, 100, 1}, "dayWarmth", StrId::STR_NONE_OPT, WEB_HIDDEN),
 
     // --- Reader ---
     // Built-in font-family entry. Replaced per-call with a registry-aware
@@ -274,6 +284,7 @@ constexpr SettingDef SETTINGS_TABLE[] = {
     toggle(StrId::STR_LIBRARY_RECENT_OPENED_ONLY, &S::libraryRecentOpenedOnly, "libraryRecentOpenedOnly",
            StrId::STR_CAT_SYSTEM),
     toggle(StrId::STR_LIBRARY_COVER_VIEW, &S::libraryCoverView, "libraryCoverView", StrId::STR_CAT_SYSTEM),
+    value(StrId::STR_DAILY_GOAL, &S::dailyGoalMinutes, {0, 180, 5}, "dailyGoalMinutes", StrId::STR_CAT_SYSTEM),
     toggle(StrId::STR_REMOVE_READ_FROM_RECENTS, &S::removeReadBooksFromRecents, "removeReadBooksFromRecents",
            StrId::STR_CAT_SYSTEM),
     toggle(StrId::STR_MOVE_FINISHED_TO_READ, &S::moveFinishedToReadFolder, "moveFinishedToReadFolder",

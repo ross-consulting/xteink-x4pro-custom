@@ -63,6 +63,7 @@
 #include "sync/ReadingSessionLog.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
+#include "util/NightSchedule.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SlideSwitch.h"
@@ -282,6 +283,39 @@ void handleSlideSwitch() {
   SETTINGS.saveToFile();
   activityManager.requestUpdate();
   LOG_INF("SWITCH", "Slide switch %s", on ? "on" : "off");
+}
+
+// Switches Night Mode and light warmth when a scheduled night starts or ends, and only then, so
+// a manual change lasts until the next switch.
+void applyNightSchedule() {
+  using namespace night_schedule;
+  uint8_t wanted = SETTINGS.nightScheduleMode & ALL;
+  const uint8_t applied = SETTINGS.nightScheduleApplied & ALL;
+  if (wanted == 0 && applied == 0) return;
+  if (wanted != 0) {
+    const auto now = static_cast<time_t>(readingSessionLog::clockNow());
+    tm local{};
+    if (now <= 0 || !localtime_r(&now, &local)) return;
+    if (!isNight(local.tm_hour, SETTINGS.nightStartHour, SETTINGS.nightEndHour)) wanted = 0;
+  }
+  // The slide switch's position decides Night Mode when it is bound to it.
+  if (slideSwitchOwns(CrossPointSettings::SLIDE_SWITCH_NIGHT_MODE)) wanted &= static_cast<uint8_t>(~INVERT);
+  if (!Frontlight.present() || !Frontlight.hasColorTemperature()) wanted &= static_cast<uint8_t>(~WARM_LIGHT);
+  const uint8_t changed = wanted ^ applied;
+  if (changed == 0) return;
+
+  if ((changed & INVERT) != 0 && !slideSwitchOwns(CrossPointSettings::SLIDE_SWITCH_NIGHT_MODE)) {
+    SETTINGS.screenInverted = (wanted & INVERT) != 0 ? 1 : 0;
+  }
+  if ((changed & WARM_LIGHT) != 0) {
+    if ((wanted & WARM_LIGHT) != 0) SETTINGS.dayWarmth = SETTINGS.frontlightWarmth;
+    SETTINGS.frontlightWarmth = (wanted & WARM_LIGHT) != 0 ? SETTINGS.nightWarmth : SETTINGS.dayWarmth;
+    Frontlight.setWarmth(SETTINGS.frontlightWarmth);
+  }
+  SETTINGS.nightScheduleApplied = wanted;
+  if (!SETTINGS.saveToFile()) LOG_ERR("NIGHT", "Cannot save the night schedule state");
+  activityManager.requestUpdate();
+  LOG_INF("NIGHT", "Night schedule %s", wanted != 0 ? "on" : "off");
 }
 
 // Bluetooth page turner (lib/BlePageTurner): what the module may ask of this firmware. The module
@@ -889,6 +923,7 @@ void setup() {
   // Apply a switch moved during sleep before the first paint, so the wake
   // screen does not draw in the old night mode and then repaint.
   handleSlideSwitch();
+  applyNightSchedule();
 
   // Resolve the single boot-presentation decision. Skipping the splash also
   // skips the panel-clearing pass and the X3 initial-full-sync arming (see
@@ -1051,6 +1086,11 @@ void loop() {
 
   // After the exclusive-storage return: it saves settings to the SD card.
   handleSlideSwitch();
+  static unsigned long nightCheckedAt = 0;
+  if (millis() - nightCheckedAt >= 10000) {
+    nightCheckedAt = millis();
+    applyNightSchedule();
+  }
   halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
 
   // Under the render lock, so a step never overlaps the themes' gauge reads.

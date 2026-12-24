@@ -239,6 +239,15 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Night mode: inverted output polarity, applied to every activity per
   // render by ActivityManager. The sleep screen opts out itself.
   uint8_t screenInverted = 0;
+  // Night schedule: what it switches (night_schedule bits), its hours, and the light warmth at night.
+  uint8_t nightScheduleMode = 0;
+  uint8_t nightStartHour = 21;
+  uint8_t nightEndHour = 7;
+  uint8_t nightWarmth = 80;
+  // What the running night switched on, and the warmth to go back to. Kept across sleep, so a
+  // manual change holds until the next scheduled one.
+  uint8_t nightScheduleApplied = 0;
+  uint8_t dayWarmth = 50;
   // Sleep screen cover mode settings
   uint8_t sleepScreenCoverMode = FIT;
   // Sleep screen cover filter
@@ -384,6 +393,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t libraryCoverView = 0;
   // Bitmask of visible Library tabs (Recent, Title, Author, Series).
   uint8_t libraryVisibleTabs = library_tabs::DEFAULT_MASK;
+  // Daily reading goal in minutes (0 = off); the streak counts days that reach it.
+  uint8_t dailyGoalMinutes = 0;
   // Remove a book from the Recent Books list when its End-of-Book screen is reached (0 = off, 1 = on)
   uint8_t removeReadBooksFromRecents = 0;
   // Move epub to /Read/ folder on SD card when finished (0 = disabled, 1 = enabled)

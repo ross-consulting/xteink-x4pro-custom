@@ -3,7 +3,15 @@
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
+#include <HalStorage.h>
 #include <I18n.h>
+#include <LibraryBuilder.h>
+#include <LibraryIndexFile.h>
+#include <NextInSeries.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <utility>
 
 #include "CrossPointSettings.h"
 #include "ReaderUtils.h"
@@ -22,7 +30,8 @@ namespace {
 constexpr fui::ActionId ACTION_ROW = 1;
 
 // Display name without the file extension, mirroring the file browser rows
-std::string displayName(const std::string& filename) {
+std::string displayName(const std::string& path) {
+  const std::string filename = path.substr(path.find_last_of('/') + 1);
   const auto pos = filename.rfind('.');
   return filename.substr(0, pos);
 }
@@ -34,10 +43,16 @@ void EndOfBookOptions::loadOnce(const std::string& currentBookPath) {
   if (isLoaded.load(std::memory_order_acquire)) {
     return;
   }
-  folder = FsHelpers::extractFolderPath(currentBookPath);
-  names = NextBookFinder::findNextBooks(currentBookPath, MAX_SUGGESTIONS);
+  addNextInSeries(currentBookPath);
+  const std::string folder = FsHelpers::extractFolderPath(currentBookPath);
+  for (const auto& name : NextBookFinder::findNextBooks(currentBookPath, MAX_SUGGESTIONS)) {
+    std::string path = folder == "/" ? "/" + name : folder + "/" + name;
+    if (paths.size() < MAX_SUGGESTIONS && std::find(paths.begin(), paths.end(), path) == paths.end()) {
+      paths.push_back(std::move(path));
+    }
+  }
   selector.store(0, std::memory_order_relaxed);
-  if (!names.empty()) {
+  if (!paths.empty()) {
     // One-time app setup on the render task, before the first render/route.
     resetUi();
     app.on(ACTION_ROW, &EndOfBookOptions::onRowEvent, this);
@@ -49,15 +64,29 @@ void EndOfBookOptions::loadOnce(const std::string& currentBookPath) {
   isLoaded.store(true, std::memory_order_release);
 }
 
-// Populates rowLabels/rowItems from names + the trailing "Home" row. Called
-// once here since names never changes after loadOnce() completes.
+void EndOfBookOptions::addNextInSeries(const std::string& currentBookPath) {
+  library::LibraryIndexFile index;
+  library::NextInSeries next;
+  const auto exists = [](const char* path) { return Storage.exists(path); };
+  if (!index.open(library::libraryIndexPath()) || !library::findNextInSeries(index, currentBookPath, exists, next)) {
+    return;
+  }
+  char number[16];
+  snprintf(number, sizeof(number), "#%g", static_cast<double>(next.rank));
+  seriesNumber = number;
+  paths.push_back(std::move(next.path));
+}
+
+// Populates rowLabels/rowItems from paths + the trailing "Home" row. Called
+// once here since paths never changes after loadOnce() completes.
 void EndOfBookOptions::buildRowItems() {
   rowCount = 0;
-  for (const auto& name : names) {
+  for (const auto& path : paths) {
     if (rowCount >= MAX_ROWS) break;
-    rowLabels[rowCount] = displayName(name);
+    rowLabels[rowCount] = displayName(path);
     fui::ListItem item;
     item.label = rowLabels[rowCount].c_str();
+    if (rowCount == 0 && !seriesNumber.empty()) item.value = seriesNumber.c_str();
     item.actionValue = static_cast<int16_t>(rowCount);
     rowItems[rowCount] = item;
     rowCount++;
@@ -72,18 +101,11 @@ void EndOfBookOptions::buildRowItems() {
   }
 }
 
-bool EndOfBookOptions::menuActive() const { return isLoaded.load(std::memory_order_acquire) && !names.empty(); }
-
-std::string EndOfBookOptions::fullPath(const size_t index) const {
-  if (index >= names.size()) {
-    return {};
-  }
-  return folder == "/" ? "/" + names[index] : folder + "/" + names[index];
-}
+bool EndOfBookOptions::menuActive() const { return isLoaded.load(std::memory_order_acquire) && !paths.empty(); }
 
 void EndOfBookOptions::onRowEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<EndOfBookOptions*>(user);
-  if (event.value < 0 || event.value > static_cast<int16_t>(self->names.size())) return;
+  if (event.value < 0 || event.value > static_cast<int16_t>(self->paths.size())) return;
   self->selector.store(event.value, std::memory_order_relaxed);
   // The tapped row leaves this screen (open book or home); a lingering flash
   // would gray an unrelated element on the next render.
@@ -100,9 +122,9 @@ EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputMana
   // app.on(ACTION_ROW, ...)), which sets tappedRow, so it flags this as always false.
   // cppcheck-suppress knownConditionTrueFalse
   if (route && tappedRow >= 0) {
-    if (tappedRow < static_cast<int>(names.size())) {
+    if (tappedRow < static_cast<int>(paths.size())) {
       if (openPath) {
-        *openPath = fullPath(tappedRow);
+        *openPath = paths[static_cast<size_t>(tappedRow)];
       }
       return Action::OpenBook;
     }
@@ -114,9 +136,9 @@ EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputMana
 
   const int selectedIndex = selector.load(std::memory_order_relaxed);
   if (input.wasReleased(MappedInputManager::Button::Confirm)) {
-    if (selectedIndex < static_cast<int>(names.size())) {
+    if (selectedIndex < static_cast<int>(paths.size())) {
       if (openPath) {
-        *openPath = fullPath(selectedIndex);
+        *openPath = paths[static_cast<size_t>(selectedIndex)];
       }
       return Action::OpenBook;
     }
@@ -139,7 +161,7 @@ EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputMana
   const auto triggered = [&](const MappedInputManager::Button button) {
     return usePress ? input.wasPressed(button) : input.wasReleased(button);
   };
-  const int itemCount = static_cast<int>(names.size()) + 1;  // + "Home" entry
+  const int itemCount = static_cast<int>(paths.size()) + 1;  // + "Home" entry
   if (triggered(MappedInputManager::Button::NavPrevious)) {
     selector.store(ButtonNavigator::previousIndex(selectedIndex, itemCount), std::memory_order_relaxed);
     return Action::Redraw;

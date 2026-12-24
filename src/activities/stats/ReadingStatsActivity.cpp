@@ -12,33 +12,23 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <string>
+#include <utility>
 
+#include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "ReadingCalendarActivity.h"
+#include "StatsFormat.h"
 #include "activities/ActivityManager.h"
+#include "activities/RenderLock.h"
 #include "components/UITheme.h"
 #include "sync/ReadingSessionLog.h"
 
 namespace fui = freeink::ui;
 
 namespace {
-void formatDuration(const uint64_t seconds, char* out, const size_t size) {
-  if (seconds == 0) {
-    snprintf(out, size, "0m");
-    return;
-  }
-  if (seconds < 60) {
-    snprintf(out, size, "<1m");
-    return;
-  }
-  const unsigned long long hours = static_cast<unsigned long long>(seconds / 3600);
-  const unsigned mins = static_cast<unsigned>((seconds % 3600) / 60);
-  if (hours > 0) {
-    snprintf(out, size, "%lluh %um", hours, mins);
-  } else {
-    snprintf(out, size, "%um", mins);
-  }
-}
+constexpr unsigned long LONG_PRESS_MS = 1000;
 
 void formatCount(const uint64_t value, char* out, const size_t size) {
   char raw[32];
@@ -72,18 +62,37 @@ int32_t clampToI32(const uint64_t value) {
 }  // namespace
 
 ReadingStatsActivity::ReadingStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : UiListActivity("ReadingStats", renderer, mappedInput) {}
+    : UiListActivity("ReadingStats", renderer, mappedInput, /*wantsTouchLongPress=*/true) {}
 
 const char* ReadingStatsActivity::headerTitle() const { return tr(STR_READING_STATS); }
 
-int ReadingStatsActivity::listCount() const { return static_cast<int>(sortedCount); }
+int ReadingStatsActivity::listCount() const {
+  return sortedCount > 0 ? sortedCount + FIRST_BOOK_ROW : 0;
+}
+
+const BookStat* ReadingStatsActivity::bookAt(const int row) const {
+  const int i = row - FIRST_BOOK_ROW;
+  if (!sortedIndices || i < 0 || i >= static_cast<int>(sortedCount)) return nullptr;
+  const auto& stats = BOOK_STATS.getStats();
+  return sortedIndices[i] < stats.size() ? &stats[sortedIndices[i]] : nullptr;
+}
 
 void ReadingStatsActivity::onBackButton() { activityManager.goHome(HomeMenuItem::READING_STATS); }
 
 void ReadingStatsActivity::onEnter() {
   const auto& stats = BOOK_STATS.getStats();
   cachedTotals = BOOK_STATS.totals();
-  cachedWeekSeconds = BOOK_STATS.last7DaysSeconds(readingSessionLog::localDay(readingSessionLog::clockNow()));
+  const int32_t today = readingSessionLog::localDay(readingSessionLog::clockNow());
+  cachedWeekSeconds = BOOK_STATS.last7DaysSeconds(today);
+  days = std::shared_ptr<ReadingDays>(new (std::nothrow) ReadingDays(today));
+  if (!days) {
+    LOG_ERR("STATS", "OOM: reading days");
+  } else if (today > 0) {
+    const auto visit = [](const SessionLogEntry& entry, void* ctx) {
+      static_cast<ReadingDays*>(ctx)->add(entry.day, entry.seconds);
+    };
+    if (!readingSessionLog::forEach(visit, days.get())) LOG_ERR("STATS", "Cannot read the session log");
+  }
 
   sortedIndices.reset();
   sortedCount = 0;
@@ -115,14 +124,100 @@ void ReadingStatsActivity::onEnter() {
 }
 
 void ReadingStatsActivity::activateIndex(const int index) {
-  if (!sortedIndices || index < 0 || index >= static_cast<int>(sortedCount)) return;
-  const auto& stats = BOOK_STATS.getStats();
-  const uint16_t idx = sortedIndices[index];
-  if (idx >= stats.size()) return;
-  const std::string& path = stats[idx].path;
+  if (sortedCount > 0 && index == 0) {
+    // Without a clock there is no calendar to show.
+    if (!days || days->today() <= 0) return;
+    app.clearTapFlash();
+    auto calendar = makeUniqueNoThrow<ReadingCalendarActivity>(renderer, mappedInput, days);
+    if (!calendar) {
+      LOG_ERR("STATS", "OOM: reading calendar");
+      return;
+    }
+    startActivityForResult(std::move(calendar), [this](const ActivityResult&) { requestUpdate(); });
+    return;
+  }
+  const BookStat* book = bookAt(index);
+  if (!book) return;
+  const std::string path = book->path;
   if (path.empty() || !Storage.exists(path.c_str())) return;
   app.clearTapFlash();
   activityManager.goToReader(path);
+}
+
+void ReadingStatsActivity::onRowLongPress(const int index) {
+  const BookStat* book = bookAt(index);
+  if (!book) return;
+  app.clearTapFlash();
+  const bool finish = !book->completed;
+  const std::string title = book->title.empty() ? fallbackTitleForPath(book->path) : book->title;
+  const char* options[] = {finish ? tr(STR_STATS_MARK_FINISHED) : tr(STR_STATS_MARK_UNFINISHED), tr(STR_CANCEL)};
+  optionPopup.show(title.c_str(), options, 2, 0, [this, path = book->path, finish](const int choice) {
+    if (choice == 0) {
+      RenderLock lock(*this);
+      if (!BOOK_STATS.setCompleted(path, finish)) LOG_ERR("STATS", "Cannot save the finished mark");
+      cachedTotals = BOOK_STATS.totals();
+    }
+    requestUpdate();
+  });
+  requestUpdate();
+}
+
+bool ReadingStatsActivity::handleCustomInput() {
+  return optionPopup.handleInput(mappedInput, [this] { requestUpdate(); });
+}
+
+bool ReadingStatsActivity::handleButtons() {
+  if (mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, LONG_PRESS_MS)) {
+    onRowLongPress(nav.selected);
+    return true;
+  }
+  return UiListActivity::handleButtons();
+}
+
+void ReadingStatsActivity::render(RenderLock&& lock) {
+  if (optionPopup.processRender(renderer, mappedInput)) return;
+  UiListActivity::render(std::move(lock));
+}
+
+void ReadingStatsActivity::drawCalendarRow(UiScreen& screen, const fui::Rect& rowRect, const fui::BoxStyle& style) {
+  const auto& theme = screen.theme();
+  const int16_t smallH = screen.target().lineHeight(theme.smallText.font);
+  const int16_t bodyH = screen.target().lineHeight(theme.bodyText.font);
+  const uint32_t goalSeconds = SETTINGS.dailyGoalMinutes * 60u;
+  const uint32_t todaySeconds = days ? days->secondsOn(days->today()) : 0;
+  char streak[32];
+  char today[48];
+  char todayLine[80];
+  snprintf(streak, sizeof(streak), tr(STR_STATS_STREAK_DAYS), days ? days->streak(goalSeconds) : 0);
+  formatGoalProgress(todaySeconds, goalSeconds, today, sizeof(today));
+  snprintf(todayLine, sizeof(todayLine), "%s: %s", tr(STR_STATS_TODAY), today);
+  const std::string streakLine = std::string(tr(STR_STATS_STREAK)) + ": " + streak;
+
+  const fui::Rect inner = rowRect.inset(fui::Insets{6, 8, 6, 8});
+  fui::TextStyle title = fui::textStyleWithForeground(theme.bodyText, style.foreground);
+  title.bold = true;
+  title.maxLines = 1;
+  screen.target().text(fui::Rect{inner.x, inner.y, inner.width, bodyH}, tr(STR_STATS_CALENDAR), title);
+  fui::TextStyle arrow = title;
+  arrow.align = fui::TextAlign::Right;
+  screen.target().text(fui::Rect{inner.x, inner.y, inner.width, bodyH}, ">", arrow);
+
+  const auto y = static_cast<int16_t>(inner.y + bodyH + 2);
+  fui::TextStyle meta = fui::textStyleWithForeground(theme.smallText, style.foreground);
+  meta.maxLines = 1;
+  screen.target().text(fui::Rect{inner.x, y, inner.width, smallH}, streakLine.c_str(), meta);
+  meta.align = fui::TextAlign::Right;
+  screen.target().text(fui::Rect{inner.x, y, inner.width, smallH}, todayLine, meta);
+
+  if (goalSeconds == 0) return;
+  fui::ProgressBarProps bar;
+  bar.value = static_cast<int32_t>(std::min(todaySeconds, goalSeconds));
+  bar.max = static_cast<int32_t>(goalSeconds);
+  bar.fill = style.foreground;
+  bar.border = style.foreground;
+  bar.borderWidth = 1;
+  bar.radius = 2;
+  fui::progressBar(screen.frame(), fui::Rect{inner.x, static_cast<int16_t>(y + smallH + 6), inner.width, 7}, bar);
 }
 
 void ReadingStatsActivity::drawFooter() {
@@ -150,8 +245,8 @@ void ReadingStatsActivity::buildScreen(UiScreen& screen) {
   char weekTimeBuf[24];
   char finishedBuf[24];
   char pagesBuf[24];
-  formatDuration(cachedTotals.seconds, totalTimeBuf, sizeof(totalTimeBuf));
-  formatDuration(cachedWeekSeconds, weekTimeBuf, sizeof(weekTimeBuf));
+  formatStatsDuration(cachedTotals.seconds, totalTimeBuf, sizeof(totalTimeBuf));
+  formatStatsDuration(cachedWeekSeconds, weekTimeBuf, sizeof(weekTimeBuf));
   formatCount(cachedTotals.completed, finishedBuf, sizeof(finishedBuf));
   formatCount(cachedTotals.pages, pagesBuf, sizeof(pagesBuf));
 
@@ -241,7 +336,7 @@ void ReadingStatsActivity::buildScreen(UiScreen& screen) {
     return;
   }
 
-  const auto& stats = BOOK_STATS.getStats();
+  const int rowCount = listCount();
   constexpr int16_t BAR_HEIGHT = 7;
   constexpr int16_t ROW_GAP = 6;
   constexpr int16_t ROW_PAD_X = 8;
@@ -249,19 +344,15 @@ void ReadingStatsActivity::buildScreen(UiScreen& screen) {
   const int16_t rowH = static_cast<int16_t>(ROW_PAD_Y * 2 + bodyH + 2 + smallH + 6 + BAR_HEIGHT);
 
   fui::ListProps props;
-  nav.syncToProps(body, rowH, ROW_GAP, sortedCount, props);
+  nav.syncToProps(body, rowH, ROW_GAP, rowCount, props);
   const int top = props.topIndex;
-  const int drawn = std::min<int>(nav.visibleRows, static_cast<int>(sortedCount) - top);
+  const int drawn = std::min<int>(nav.visibleRows, rowCount - top);
 
-  const bool overflows = static_cast<int>(sortedCount) > nav.visibleRows;
+  const bool overflows = rowCount > nav.visibleRows;
   const int16_t scrollW = overflows ? std::max<int16_t>(3, theme.listScrollWidth) : 0;
   const int16_t listW = static_cast<int16_t>(body.width - (overflows ? scrollW + 6 : 0));
 
   for (int i = top; i < top + drawn; ++i) {
-    const uint16_t statIdx = sortedIndices[i];
-    if (statIdx >= stats.size()) continue;
-    const BookStat& book = stats[statIdx];
-
     const bool sel = (i == props.selectedIndex) && !mappedInput.hasTouch();
     const fui::BoxStyle& style = theme.listRow.resolve(sel ? fui::StateSelected : fui::StateNormal);
     const fui::Rect rowRect{body.x, static_cast<int16_t>(body.y + (i - top) * (rowH + ROW_GAP)), listW, rowH};
@@ -277,6 +368,15 @@ void ReadingStatsActivity::buildScreen(UiScreen& screen) {
                                      static_cast<int16_t>(rowRect.width - ROW_PAD_X * 2), 1},
                            fui::Paint::dither(fui::Color::LightGray));
     }
+
+    if (i == 0) {
+      drawCalendarRow(screen, rowRect, style);
+      screen.frame().hit(rowRect, ACTION_ROW, 0, fui::InputTouch);
+      continue;
+    }
+    const BookStat* row = bookAt(i);
+    if (!row) continue;
+    const BookStat& book = *row;
 
     const int16_t innerX = static_cast<int16_t>(rowRect.x + ROW_PAD_X);
     const int16_t innerW = static_cast<int16_t>(std::max<int>(0, rowRect.width - ROW_PAD_X * 2));
@@ -335,7 +435,7 @@ void ReadingStatsActivity::buildScreen(UiScreen& screen) {
     // Line 2: Author (left) + Time & Pages (right)
     char timeBuf[24];
     char metaBuf[64];
-    formatDuration(book.activeSeconds, timeBuf, sizeof(timeBuf));
+    formatStatsDuration(book.activeSeconds, timeBuf, sizeof(timeBuf));
     if (book.pagesRead > 0) {
       char pBuf[24];
       formatCount(book.pagesRead, pBuf, sizeof(pBuf));
@@ -373,14 +473,13 @@ void ReadingStatsActivity::buildScreen(UiScreen& screen) {
     bar.radius = 2;
     fui::progressBar(screen.frame(), fui::Rect{innerX, y, innerW, BAR_HEIGHT}, bar);
 
-    if (onCard) {
-      screen.frame().hit(rowRect, ACTION_ROW, static_cast<int16_t>(i), fui::InputTouch);
-    }
+    screen.frame().hit(rowRect, ACTION_ROW, static_cast<int16_t>(i), fui::InputTouch | fui::InputLongPress);
   }
 
   nav.onListRendered(top, drawn, props.selectedIndex >= top && props.selectedIndex < top + drawn);
-  nav.drawnCount = sortedCount;
+  nav.drawnCount = rowCount;
   if (overflows) {
-    fui::drawListScrollIndicator(screen.target(), body, sortedCount, drawn, top, scrollW, theme.listScrollSide, 0);
+    fui::drawListScrollIndicator(screen.target(), body, static_cast<uint16_t>(rowCount), drawn, top, scrollW,
+                                 theme.listScrollSide, 0);
   }
 }

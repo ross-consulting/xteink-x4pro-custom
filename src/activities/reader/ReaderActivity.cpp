@@ -3,12 +3,14 @@
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
+#include <I18n.h>
 #include <KOReaderCredentialStore.h>
 #include <KOReaderDocumentId.h>
 #include <Memory.h>
 
 #include <algorithm>
 #include <cctype>
+#include <cinttypes>
 #include <cstdio>
 
 #include "BookStatsStore.h"
@@ -22,6 +24,12 @@
 #include "activities/RenderLock.h"
 #include "sync/ReadingSessionLog.h"
 #include "util/PluginEvents.h"
+#include "util/ReadingPace.h"
+
+namespace {
+// Less reading than this in the whole book is browsing, not finishing it.
+constexpr uint64_t MIN_FINISH_SECONDS = 60;
+}  // namespace
 
 ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                                std::string bookPath, const bool allowFastInitialRefresh)
@@ -146,12 +154,12 @@ void ReaderActivity::flushReaderSession() {
   // Stats tracking: capture pages, offline-safe active time, and completion before reset or early return
   const auto pages = pagesRead.exchange(0, std::memory_order_relaxed);
   const auto seconds = readerSession.activeSeconds();
-  const bool completed = isAtEndOfBook() || reachedEnd.exchange(false, std::memory_order_relaxed);
+  const bool completed = reachedEnd.exchange(false, std::memory_order_relaxed);
   if (pages || seconds || completed) {
     const int64_t now = readingSessionLog::clockNow();
     const int64_t dayTs = readerSession.startTime() > 0 ? readerSession.startTime() : now;
     BOOK_STATS.recordSession(bookPath, getBookTitle(), getBookAuthor(), pages, seconds, now, completed,
-                             readerSession.endProgressBp(), readingSessionLog::localDay(dayTs));
+                             readerSession.endProgressBp(), readingSessionLog::localDay(dayTs), readerSession.pace());
   }
 
   if (!readerSession.isEmitWorthy()) {
@@ -191,6 +199,25 @@ void ReaderActivity::flushReaderSession() {
     pluginevents::emit(pluginevents::Event::ReaderSession, vars, 8);
   }
   readerSession.reset();
+}
+
+std::string ReaderActivity::timeLeftText() const {
+  ReadingPace pace = readerSession.pace();
+  if (const BookStat* stat = BOOK_STATS.find(bookPath)) {
+    pace.progressBp += stat->pace.progressBp;
+    pace.seconds += stat->pace.seconds;
+  }
+  const uint32_t seconds = secondsLeftInBook(pace, getProgressBasisPoints());
+  if (seconds == 0) return {};
+  const uint32_t minutes = std::max<uint32_t>(1, (seconds + 30) / 60);
+  char text[48];
+  if (minutes >= 60) {
+    snprintf(text, sizeof(text), tr(STR_TIME_LEFT_HOURS), static_cast<unsigned>(minutes / 60),
+             static_cast<unsigned>(minutes % 60));
+  } else {
+    snprintf(text, sizeof(text), tr(STR_TIME_LEFT_MINUTES), static_cast<unsigned>(minutes));
+  }
+  return text;
 }
 
 bool ReaderActivity::handleBackNavigation() {
@@ -312,7 +339,7 @@ void ReaderActivity::loop() {
 
 void ReaderActivity::render(RenderLock&&) {
   if (isAtEndOfBook()) {
-    reachedEnd.store(true, std::memory_order_relaxed);
+    const bool turnedLastPage = readerSession.forwardTurnPending();
     if (!endOfBookOptions) {
       endOfBookOptions = makeUniqueNoThrow<EndOfBookOptions>(renderer);
       if (!endOfBookOptions) LOG_ERR("READER", "OOM: EndOfBookOptions");
@@ -331,9 +358,15 @@ void ReaderActivity::render(RenderLock&&) {
     bool fromChip = false;
     const int64_t epoch = readingSessionLog::clockNow(&fromChip);
     readerSession.onRenderComplete(millis(), epoch, fromChip, getProgressBasisPoints());
+    const BookStat* stat = BOOK_STATS.find(bookPath);
+    if (turnedLastPage && readerSession.activeSeconds() + (stat ? stat->activeSeconds : 0) >= MIN_FINISH_SECONDS) {
+      reachedEnd.store(true, std::memory_order_relaxed);
+      finishedReading.store(true, std::memory_order_release);
+    }
     return;
   }
 
+  finishedReading.store(false, std::memory_order_release);
   renderBook();
   bool fromChip = false;
   const int64_t epoch = readingSessionLog::clockNow(&fromChip);

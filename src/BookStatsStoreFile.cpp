@@ -62,6 +62,8 @@ bool BookStatsStore::recover() {
     }
     it->pagesRead += s.pagesRead;
     it->activeSeconds += s.activeSeconds;
+    it->pace.progressBp += s.pace.progressBp;
+    it->pace.seconds += s.pace.seconds;
     it->completed = it->completed || s.completed;
     if (s.progressBp > 0) it->progressBp = s.progressBp;
     if (it->completed) it->progressBp = 10000u;

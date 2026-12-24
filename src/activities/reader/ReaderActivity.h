@@ -26,13 +26,20 @@ class ReaderActivity : public Activity {
   std::atomic<bool> pageRendered{false};
   bool bookRemembered = false;
   std::atomic<uint32_t> pagesRead{0};  // Count successful non-skip forward turns
-  std::atomic<bool> reachedEnd{false};  // Track if user reached end of book
+  std::atomic<bool> reachedEnd{false};  // Finished since the last stats flush
+  std::atomic<bool> finishedReading{false};
   void markPageRendered() { pageRendered.store(true, std::memory_order_release); }
   void rememberBookOnceRendered();
 
 protected:
   /** Called while holding the render lock; subclasses should call this instead of notePageTurn. */
   void noteTurnLocked(bool forward, bool succeeded, uint32_t pages = 1);
+
+  // The end screen is up because the last page was turned, not because of a jump, in a book that was
+  // read for a while. The one rule for "finished": stats, Recents removal and the move to /Read.
+  bool finishedByReading() const { return finishedReading.load(std::memory_order_acquire); }
+  // "3h 20m left" at this book's own pace; empty while too little of it was measured.
+  std::string timeLeftText() const;
 
   explicit ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                           std::string bookPath, bool allowFastInitialRefresh);

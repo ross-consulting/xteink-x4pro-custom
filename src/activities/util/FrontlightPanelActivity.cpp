@@ -88,6 +88,8 @@ void FrontlightPanelActivity::onEnter() {
 
 void FrontlightPanelActivity::persistLightSettings() {
   if (!Frontlight.present()) return;
+  // The night schedule can change it while the panel is open.
+  warmth = Frontlight.warmth();
   // brightness/warmth are always restored unconditionally on boot (see
   // main.cpp), so they never diverge from SETTINGS at onEnter() — comparing
   // against SETTINGS here only fires on a genuine user change. lightOn has

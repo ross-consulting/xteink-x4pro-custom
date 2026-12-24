@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "util/ReadingPace.h"
+
 struct BookStat {
   std::string path;
   std::string title;
@@ -17,6 +19,7 @@ struct BookStat {
   int64_t lastReadTimestamp = 0;
   uint16_t progressBp = 0;  // 0..10000 (0 = unknown)
   bool completed = false;
+  ReadingPace pace;
 };
 
 struct StatTotals {
@@ -47,7 +50,7 @@ class BookStatsStore : public PersistableStore<BookStatsStore> {
   static constexpr const char* FILE_PATH = "/.crosspoint/book_stats.json";
   static constexpr size_t MAX_STATS = 500;
   static constexpr uint32_t MIN_SESSION_SECONDS = 10;
-  static constexpr uint16_t COMPLETED_PROGRESS_BP = 9800;
+  static constexpr uint16_t COMPLETED_PROGRESS_BP = 10000;  // the last page
 
   using SessionLogForEachFn = bool (*)(void (*visit)(const SessionLogEntry&, void*), void* ctx);
 
@@ -95,7 +98,13 @@ class BookStatsStore : public PersistableStore<BookStatsStore> {
   // Upsert a reading session by path and save once. Ignores empty sessions.
   void recordSession(const std::string& path, const std::string& title, const std::string& author, uint32_t pages,
                      uint32_t seconds, int64_t timestamp, bool completed, uint16_t progressBp = 0,
-                     int32_t localDay = 0);
+                     int32_t localDay = 0, const ReadingPace& pace = {});
+
+  // The stats row of a book, or nullptr.
+  const BookStat* find(const std::string& path) const;
+
+  // Marks a book finished, or unfinished to read it again. False when it has no stats or saving failed.
+  bool setCompleted(const std::string& path, bool completed);
 
   // One-time historical backfill from /.crosspoint/reading_sessions.jsonl.
   // Safe to retry on failure; becomes a no-op once persisted with importedSessions=true.

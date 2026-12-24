@@ -36,8 +36,15 @@ This repository is built directly on top of the following open-source projects, 
 - Header toggle button (grid/list icon) in Library AND persistent setting at `Settings > Library > Library Cover View` (`libraryCoverView`).
 - Fixed **3×2 portrait / 5×1 landscape** cover grid backed by a **48-slot cross-page PSRAM LRU cover cache** (`HomeCoverCache::beginLru(48)`, ~220 KB PSRAM) so paging across up to 8 pages or switching tabs blits directly from PSRAM with zero SD reads.
 - Works across **Recent**, **Title**, **Author**, **Series groups** (displays first book's cover + `"Series Name (N)"`), and **inside a Series** (displays cover + `"#rank Title"`).
-- **Fast zero-open browsing & batched generation:** `bookthumb::pathPatternFast()` derives thumbnail cache paths directly from CLIX index metadata (`fileSize`, `modificationTime`) without opening `.epub` files, `bookthumb::probe()` uses a single SD open and recognizes `.ncv2` no-cover sentinels immediately, and `generatePendingCovers()` batches uncached covers on a page into one interruptible repaint (aborting immediately on touch/button input) instead of 6 separate e-ink refreshes.
+- **Fast zero-open browsing & batched generation:** `bookthumb::pathPatternFast()` derives thumbnail cache paths directly from CLIX index metadata (`fileSize`, `modificationTime`) without opening `.epub` files, `bookthumb::probe()` uses a single SD open and recognizes `.ncv2` no-cover sentinels immediately, and `CoverWorker` makes uncached covers one at a time on a background task, so scrolling and taps go on, with one repaint per page.
 - Expanded EPUB cover discovery (`meta name="cover"` id or href, guide cover page, meta cover XHTML page, heuristic cover image skipping `"back"`, and first non-nav XHTML page `<img>`/`<image>` scan) plus high-res JPEG (1/2 and 1/4 hardware-scaled decode up to 8192×12288) and PNG (up to 4096×6144) decoding.
+
+### 4. Reading Features
+- **Next in series:** the end-of-book list starts with the next numbered book of the series (from the Library index), marked with its number, then the following files in the folder.
+- **Time left in book:** the EPUB reader menu shows an estimate from your own pace in that book. It needs at least 5 minutes and 0.5% of measured page turns; jumps do not count.
+- **Reading calendar:** the first row of Reading Stats shows the streak and today's time, and opens a month calendar. `Settings > Library > Daily Goal` sets the minutes a day needs (0 = any reading counts).
+- **One rule for finished:** a book counts as finished when the end screen is reached by turning the last page, after at least a minute of reading in that book. Jumping to the end no longer counts, also for Recents removal and the move to `/Read`. Hold a book in Reading Stats to mark it finished or unfinished. Rebuilding from the session log counts books that reached the last page.
+- **Night schedule:** `Settings > Display > Night Schedule` switches Night Mode, the light warmth, or both at set hours. A manual change holds until the next scheduled switch. Needs the clock to be set.
 
 ## Building & Testing Locally
 
@@ -49,7 +56,7 @@ This regenerates i18n, runs the full GoogleTest/CTest host suite, compiles the `
 
 ## Verification Summary
 
-- **Host test suite:** `1,461 / 1,461` passed (upstream tests plus custom tests in `BookStatsFileTest`, `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, and `LibraryTabMaskTest`).
+- **Host test suite:** `1,471 / 1,471` passed (upstream tests plus custom tests in `BookStatsFileTest`, `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, `LibraryTabMaskTest`, and `ReadingDaysTest`).
 - **Firmware build:** `pio run -e x4pro` succeeded (`ESP32-S3`, 16 MB flash, 8 MB PSRAM).
 - **Image validation:** `esptool --chip esp32s3 image-info` confirmed valid ESP32-S3 16 MB DIO image, valid checksum, and valid embedded validation hash (see [artifacts/image-info.txt](artifacts/image-info.txt) and [artifacts/SHA256SUMS](artifacts/SHA256SUMS)).
 - **Hardware flashing:** Back up your SD card and device flash before flashing `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`.

@@ -145,4 +145,37 @@ TEST(ReaderSession, MonotonicElapsedHandlesMillisWrap) {
   EXPECT_EQ(session.durationSeconds(), 5u);
 }
 
+TEST(ReaderSession, PaceCoversTurnedPagesButNotJumpsOrIdlePages) {
+  ReaderSession session;
+  anchor(session, 0, 100, 1000);
+  turnAndRender(session, true, true, 60000, 160, 1100);
+  session.noteTurn(false, true);  // a jump ahead
+  session.onRenderComplete(70000, 170, false, 8000);
+  turnAndRender(session, true, true, 130000, 230, 8100);
+  turnAndRender(session, true, true, 1130000, 1230, 8200);  // left open for 1000 s
+
+  EXPECT_EQ(session.pace().progressBp, 200);
+  EXPECT_EQ(session.pace().seconds, 120u);
+}
+
+TEST(ReaderSession, OnlyAForwardTurnIsPending) {
+  ReaderSession session;
+  session.noteTurn(true, true);
+  EXPECT_FALSE(session.forwardTurnPending());
+  anchor(session, 0, 100, 1000);
+  EXPECT_FALSE(session.forwardTurnPending());
+  session.noteTurn(false, true);
+  EXPECT_FALSE(session.forwardTurnPending());
+  session.noteTurn(true, true);
+  EXPECT_TRUE(session.forwardTurnPending());
+}
+
+TEST(ReadingPace, EstimatesTimeLeftOnceEnoughWasRead) {
+  EXPECT_EQ(secondsLeftInBook({1000, 3600}, 5000), 18000u);
+  EXPECT_EQ(secondsLeftInBook({1000, 3600}, 10000), 0u);
+  EXPECT_EQ(secondsLeftInBook({49, 3600}, 5000), 0u);
+  EXPECT_EQ(secondsLeftInBook({1000, 299}, 5000), 0u);
+  EXPECT_EQ(secondsLeftInBook({-100, 3600}, 5000), 0u);
+}
+
 }  // namespace

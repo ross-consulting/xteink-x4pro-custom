@@ -394,7 +394,7 @@ void EpubReaderActivity::openReaderMenu() {
 
   startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
                              renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
-                             bookProgressPercent, SETTINGS.orientation, !currentPageFootnotes.empty(),
+                             bookProgressPercent, timeLeftText(), SETTINGS.orientation, !currentPageFootnotes.empty(),
                              !cachedBookmarks.empty(), CLIPPINGS.hasClippings(), selectedMenuAction),
                          [this](const ActivityResult& result) {
                            const auto& menu = std::get<MenuResult>(result.data);
@@ -852,7 +852,7 @@ void EpubReaderActivity::loop() {
   clearEndOfBookOptionsIfNeeded();
 
   if (SETTINGS.removeReadBooksFromRecents) {
-    if (atEndOfBook && !recentsEntryRemoved) {
+    if (atEndOfBook && finishedByReading() && !recentsEntryRemoved) {
       recentsEntryRemoved = RECENT_BOOKS.removeByPath(epub->getPath());
     } else if (!atEndOfBook && recentsEntryRemoved) {
       RECENT_BOOKS.addBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
@@ -860,7 +860,7 @@ void EpubReaderActivity::loop() {
     }
   }
 
-  if (atEndOfBook) {
+  if (atEndOfBook && finishedByReading()) {
     pendingReadFolderMove = SETTINGS.moveFinishedToReadFolder && !isInReadFolder(epub->getPath());
   } else {
     pendingReadFolderMove = false;
@@ -3155,6 +3155,8 @@ void EpubReaderActivity::renderOverlay() {
     const int percent = pageEndPercent();
     pageInfo = std::to_string(section->currentPage + 1) + "/" + std::to_string(pageCount) + "   " +
                std::to_string(percent) + "%";
+    const std::string timeLeft = timeLeftText();
+    if (!timeLeft.empty()) pageInfo += "   " + timeLeft;
     model.chapterTitle = chapterTitle.c_str();
     model.pageInfo = pageInfo.c_str();
     model.progressPermille = percent * 10;
