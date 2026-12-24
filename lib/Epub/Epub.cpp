@@ -15,6 +15,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -29,6 +30,26 @@ namespace {
 std::string pathOnlyCachePath(const std::string& filepath, const std::string& cacheDir) {
   return cacheDir + "/epub_" + std::to_string(std::hash<std::string>{}(filepath));
 }
+
+// Keeps the first `capacity` bytes, then reports a short write to stop the reader.
+class PrefixSink final : public Print {
+ public:
+  PrefixSink(uint8_t* buffer, const size_t capacity) : buffer(buffer), capacity(capacity) {}
+
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t* data, size_t length) override {
+    const size_t kept = std::min(length, capacity - used);
+    memcpy(buffer + used, data, kept);
+    used += kept;
+    return kept;
+  }
+  size_t size() const { return used; }
+
+ private:
+  uint8_t* buffer;
+  size_t capacity;
+  size_t used = 0;
+};
 
 // The TXT/MD converter always runs to the end and reports a short write as an error. After an allowed
 // early stop, this drops the rest instead.
@@ -185,14 +206,26 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
   bool scanIoFailed = false;
   const auto scanXhtmlForCover = [&](const std::string& pageHref) -> std::string {
     if (pageHref.empty()) return {};
-    size_t coverPageSize = 0;
-    uint8_t* coverPageData = sharedZip ? sharedZip->readFileToMemory(pageHref.c_str(), &coverPageSize, true)
-                                       : readItemContentsToBytes(pageHref, &coverPageSize, true);
-    if (!coverPageData) {
+    // The first page can be the whole book in one file; a cover image sits near its start.
+    constexpr size_t MAX_SCAN_BYTES = 64 * 1024;
+    size_t pageSize = 0;
+    if (sharedZip) sharedZip->restartMemberSearch();
+    const bool sized = sharedZip ? sharedZip->getInflatedFileSize(pageHref.c_str(), &pageSize)
+                                 : getItemSize(pageHref, &pageSize);
+    if (sized && pageSize == 0) return {};
+    const size_t scanSize = std::min(pageSize, MAX_SCAN_BYTES);
+    auto page = sized ? makeUniqueNoThrow<uint8_t[]>(scanSize) : nullptr;
+    if (!page) {
       scanIoFailed = true;
       return {};
     }
-    const std::string_view html(reinterpret_cast<const char*>(coverPageData), coverPageSize);
+    PrefixSink prefix(page.get(), scanSize);
+    if (!(sharedZip ? sharedZip->readFileToStream(pageHref.c_str(), prefix, 1024, true)
+                    : readItemContentsToStream(pageHref, prefix, 1024, true))) {
+      scanIoFailed = true;
+      return {};
+    }
+    const std::string_view html(reinterpret_cast<const char*>(page.get()), prefix.size());
 
     std::string coverPageBase;
     const auto lastSlash = pageHref.rfind('/');
@@ -273,7 +306,6 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
       }
     }
 
-    free(coverPageData);
     return found;
   };
 

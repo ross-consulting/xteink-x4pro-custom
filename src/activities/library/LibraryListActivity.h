@@ -14,6 +14,7 @@
 #include "RecentBooksStore.h"
 #include "activities/UiTabListActivity.h"
 #include "activities/library/TabVisibilityPopup.h"
+#include "components/CoverWorker.h"
 #include "components/HomeCoverCache.h"
 #include "components/OptionPopup.h"
 #include "util/LibraryTabMask.h"
@@ -42,6 +43,8 @@ class LibraryListActivity final : public UiTabListActivity {
 
   void onEnter() override;
   void onExit() override;
+  // Full CPU speed while a cover is being made; pumpCovers() paces the loop.
+  bool skipLoopDelay() override { return coverWorker.running(); }
 
  protected:
   // --- UiListActivity / UiTabListActivity contract ---------------------------
@@ -136,7 +139,8 @@ class LibraryListActivity final : public UiTabListActivity {
   void buildGrid(UiScreen& screen);
   bool paintGridCover(freeink::ui::DrawTarget& target, freeink::ui::Rect rect, size_t slotIndex);
   bool resolveCoverEntry(int entry, std::string& path, std::string& label, std::string& pattern);
-  void generatePendingCovers();
+  // Takes a finished cover and starts the next one; repaints once the page is complete.
+  void pumpCovers();
 
   // Data
   void applyFilter();
@@ -238,11 +242,16 @@ class LibraryListActivity final : public UiTabListActivity {
   HomeCoverCache coverCache;
   std::array<CoverSlot, MAX_GRID_SLOTS> coverSlots{};
   std::unordered_set<std::string> coverUnavailable;
+  // Failed once: tried again when its page is shown again, then given up for this visit.
+  std::unordered_set<std::string> coverFailedOnce;
+  CoverWorker coverWorker;
+  std::atomic<bool> coversPending{false};
+  unsigned long coverRetryAt = 0;  // after a task could not be created
+  bool coversArrived = false;  // ready, but not on screen yet
   int gridThumbHeight = 0;
   int gridTopIndex = 0;
   int gridPageItems = 6;
   std::atomic<int> gridPageDelta{0};
-  std::atomic<bool> coverGenInterrupt{false};
 
   // Pinned overlay state: visible pins map to store entries and their RecentAsc
   // rows (0xFFFF when not indexed). Current-direction rows to skip are sorted

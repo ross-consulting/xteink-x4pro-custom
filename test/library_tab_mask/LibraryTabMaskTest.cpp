@@ -18,6 +18,13 @@ TEST(LibraryTabMask, KeepsKnownBitsAndMasksUnknownBits) {
   EXPECT_EQ(library_tabs::sanitize(0x1B), 0x0Bu);
 }
 
+TEST(LibraryTabMask, SeriesAloneGetsRecentWhenItCannotListAnything) {
+  EXPECT_EQ(library_tabs::usable(0x08, true), 0x08u);
+  EXPECT_EQ(library_tabs::usable(0x08, false), 0x09u);
+  EXPECT_EQ(library_tabs::usable(0x0A, false), 0x0Au);
+  EXPECT_EQ(library_tabs::usable(0, false), library_tabs::DEFAULT_MASK);
+}
+
 TEST(LibraryTabMask, VisibleIdsFollowFixedOrder) {
   uint8_t ids[library_tabs::COUNT] = {};
   EXPECT_EQ(library_tabs::visibleIds(0x0B, ids), 3);

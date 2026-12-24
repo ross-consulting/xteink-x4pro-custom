@@ -61,6 +61,12 @@ void HomeActivity::loadRecentBooks(int maxBooks) {
     if (!recentBooks.empty() && !library::isLibraryBookFile(book.path)) continue;
 
     recentBooks.push_back(book);
+    // The stored path still names the old cover after the file was replaced.
+    auto& cover = recentBooks.back().coverBmpPath;
+    if (!cover.empty()) {
+      auto current = bookthumb::pathPattern(book.path);
+      if (!current.empty()) cover = std::move(current);
+    }
   }
 }
 

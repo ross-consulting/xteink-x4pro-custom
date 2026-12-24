@@ -109,6 +109,7 @@ void LibraryListActivity::onEnter() {
   coverCache.beginLru(48);
   clearCoverSlots();
   coverUnavailable.clear();
+  coverFailedOnce.clear();
 
   // Recent is backed by the resident store. Prune before opening the index so
   // its persistence write never overlaps the long-lived index reader.
@@ -146,6 +147,7 @@ void LibraryListActivity::onEnter() {
 }
 
 void LibraryListActivity::onExit() {
+  coverWorker.wait();
   index.close();
   if (tabVisibilityPopup.isActive()) {
     const uint8_t mask = library_tabs::sanitize(tabVisibilityPopup.mask());
@@ -389,6 +391,7 @@ void LibraryListActivity::swipeDelete(const int entry) {
 void LibraryListActivity::promptRebuildIndex() {
   RenderLock lock(*this);
   GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
+  coverWorker.wait();
   index.close();
   rebuildIndex();
   if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
@@ -403,6 +406,7 @@ void LibraryListActivity::resetAfterRebuild() {
   openSeries = -1;
   clearCoverSlots();
   coverUnavailable.clear();
+  coverFailedOnce.clear();
   applyFilter();
   resolvePinned();
   if (seriesActive()) ensureSeriesLoaded();
@@ -486,6 +490,7 @@ void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const 
       RenderLock lock(*this);
       if (!result.isCancelled) {
         LOG_DBG("LIB", "deleting %s", path.c_str());
+        coverWorker.wait();  // it may be reading this book
         if (!removeBookFile(path)) LOG_ERR("LIB", "cannot delete %s", path.c_str());
         RECENT_BOOKS.removeByPath(path);  // saves on removal
         GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
@@ -678,7 +683,8 @@ bool LibraryListActivity::tabBarCompactText() const {
 }
 
 void LibraryListActivity::rebuildVisibleTabs(const uint8_t extraMask) {
-  const uint8_t mask = library_tabs::sanitize(static_cast<uint8_t>(SETTINGS.libraryVisibleTabs | extraMask));
+  const uint8_t mask = library_tabs::usable(static_cast<uint8_t>(SETTINGS.libraryVisibleTabs | extraMask),
+                                            SETTINGS.libraryUseMetadata != 0 && !degraded && index.isOpen());
   visibleTabCount = static_cast<uint8_t>(library_tabs::visibleIds(mask, visibleTabIds));
 }
 
@@ -1012,9 +1018,7 @@ bool LibraryListActivity::rowTextFor(const int entry, std::string& title, std::s
 }
 
 bool LibraryListActivity::handleCustomInput() {
-  if (gpio.rawInputActive() || gpio.wasAnyPressed() || gpio.wasTouchActivity()) {
-    coverGenInterrupt.store(true);
-  }
+  pumpCovers();
   if (tabVisibilityPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return true;
   if (optionPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return true;
 
@@ -1337,7 +1341,8 @@ bool LibraryListActivity::resolveCoverEntry(const int entry, std::string& path, 
     if (!book) return false;
     path = book->path;
     label = book->title;
-    pattern = !book->coverBmpPath.empty() ? book->coverBmpPath : bookthumb::pathPattern(path);
+    // Not the stored pattern: it still names the old cover after the file was replaced.
+    pattern = bookthumb::pathPattern(path);
     return true;
   }
 
@@ -1384,6 +1389,7 @@ bool LibraryListActivity::paintGridCover(fui::DrawTarget& target, const fui::Rec
 }
 
 void LibraryListActivity::buildGrid(UiScreen& screen) {
+  coversArrived = false;
   coverCache.prepare();
   auto& nav = activeNav();
   const int count = listCount();
@@ -1423,12 +1429,17 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
 
   const int maxTop = ((count - 1) / pageItems) * pageItems;
   int top = nav.top;
-  const int selEntry = selectedEntry();
+  int selEntry = selectedEntry();
   const int pageDelta = gridPageDelta.exchange(0);
   if (pageDelta != 0) {
     nav.followOnBuild.store(false);
+    const int previousTop = top;
     top = std::clamp(top + pageDelta * pageItems, 0, maxTop);
     top = (top / pageItems) * pageItems;
+    if (top != previousTop) {
+      selEntry = top;
+      nav.selected.store(top + 1);
+    }
   } else if (nav.followOnBuild.exchange(false)) {
     top = static_cast<int>(fui::coverGridTopIndexFor(static_cast<uint16_t>(std::clamp(selEntry, 0, count - 1)),
                                                      static_cast<uint16_t>(count), cols,
@@ -1469,7 +1480,10 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
         slot.state = CoverSlot::State::None;
       } else {
         const std::string thumbPath = bookthumb::thumbPathFor(slot.pattern, gridThumbHeight);
-        if (coverCache.hasCachedPath(thumbPath)) {
+        if (coverWorker.isMaking(slot.path)) {
+          slot.state = CoverSlot::State::Pending;
+          coversPending.store(true);
+        } else if (coverCache.hasCachedPath(thumbPath)) {
           slot.state = CoverSlot::State::Ready;
         } else {
           switch (bookthumb::probe(slot.pattern, gridThumbHeight)) {
@@ -1482,6 +1496,7 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
               break;
             case bookthumb::Probe::Missing:
               slot.state = CoverSlot::State::Pending;
+              coversPending.store(true);
               break;
           }
         }
@@ -1508,8 +1523,8 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
   grid.itemProvider = [](uint16_t index, void* user) {
     auto* self = static_cast<LibraryListActivity*>(user);
     const int offset = static_cast<int>(index) - self->gridTopIndex;
-    const char* title =
-        (offset >= 0 && offset < static_cast<int>(MAX_GRID_SLOTS)) ? self->coverSlots[static_cast<size_t>(offset)].label.c_str() : "";
+    const bool visible = offset >= 0 && offset < static_cast<int>(MAX_GRID_SLOTS);
+    const char* title = visible ? self->coverSlots[static_cast<size_t>(offset)].label.c_str() : "";
     return fui::coverGridItem(title, static_cast<int16_t>(index));
   };
   grid.coverPainterUserData = this;
@@ -1528,39 +1543,52 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
   nav.drawnCount = count;
 }
 
-void LibraryListActivity::generatePendingCovers() {
-  // Called from render() while the render task already holds RenderLock.
-  // Never reacquire or unlock RenderLock here. Batch all pending covers on the
-  // current page into ONE repaint instead of 6 separate e-ink refreshes, while
-  // aborting immediately if user input arrives between books.
-  if (!coverViewActive() || gridThumbHeight <= 0 || !index.isOpen()) return;
+void LibraryListActivity::pumpCovers() {
+  if (coverWorker.running()) {
+    delay(10);  // skipLoopDelay() is on
+    return;
+  }
+  if (!coversPending.load() && !coverWorker.done()) return;
+  if (static_cast<long>(millis() - coverRetryAt) < 0) return;
+  // A conversion delays leaving the screen, so none starts while the user is doing something.
+  if (gpio.rawInputActive() || tabVisibilityPopup.isActive() || optionPopup.isActive()) return;
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return;
 
-  bool anyReady = false;
-  bool interrupted = false;
-  for (size_t i = 0; i < MAX_GRID_SLOTS; ++i) {
-    auto& slot = coverSlots[i];
-    if (slot.state != CoverSlot::State::Pending || slot.path.empty()) continue;
-
-    if (coverGenInterrupt.load() || gridPageDelta.load() != 0 || gpio.rawInputActive() || gpio.wasAnyPressed() ||
-        gpio.wasTouchActivity()) {
-      interrupted = true;
-      break;
+  const auto giveUp = [this](const std::string& path) {
+    if (coverUnavailable.size() < 512) coverUnavailable.insert(path);
+  };
+  if (coverWorker.done()) {
+    std::string path;
+    std::string pattern;
+    const auto result = coverWorker.take(path, pattern);
+    if (result == bookthumb::Result::NoCover || (result == bookthumb::Result::Failed && coverFailedOnce.count(path))) {
+      giveUp(path);
+    } else if (result == bookthumb::Result::Failed && coverFailedOnce.size() < 512) {
+      coverFailedOnce.insert(path);
     }
-
-    std::string generatedPattern;
-    const bookthumb::Result res = bookthumb::generate(slot.path, gridThumbHeight, &generatedPattern);
-    if (res == bookthumb::Result::Ready) {
-      if (!generatedPattern.empty()) slot.pattern = std::move(generatedPattern);
-      slot.state = CoverSlot::State::Ready;
-      anyReady = true;
-    } else {
-      slot.state = CoverSlot::State::None;
-      if (coverUnavailable.size() < 512) coverUnavailable.insert(slot.path);
+    for (auto& slot : coverSlots) {
+      if (slot.state != CoverSlot::State::Pending || slot.path != path) continue;
+      if (result == bookthumb::Result::Ready) {
+        if (!pattern.empty()) slot.pattern = pattern;
+        slot.state = CoverSlot::State::Ready;
+        coversArrived = true;
+      } else {
+        slot.state = CoverSlot::State::None;
+      }
     }
-    delay(1);
   }
 
-  if (anyReady || interrupted) {
+  const auto next = std::find_if(coverSlots.begin(), coverSlots.end(),
+                                 [](const CoverSlot& slot) { return slot.state == CoverSlot::State::Pending; });
+  const bool wanted = coverViewActive() && gridThumbHeight > 0 && next != coverSlots.end();
+  coversPending.store(wanted);
+  if (wanted) {
+    if (coverWorker.start(next->path, gridThumbHeight)) return;
+    coverRetryAt = millis() + 1000;
+  }
+  if (coversArrived) {
+    coversArrived = false;
     requestUpdate();
   }
 }
@@ -1619,11 +1647,9 @@ void LibraryListActivity::drawHoldHelp() const {
 // OptionPopup is a self-contained modal: it owns the whole frame (hints
 // included) whenever it is up, mirroring the FileBrowser pattern.
 void LibraryListActivity::render(RenderLock&& lock) {
-  coverGenInterrupt.store(false);
   if (tabVisibilityPopup.processRender(renderer, mappedInput)) return;
   if (optionPopup.processRender(renderer, mappedInput)) return;
   UiTabListActivity::render(std::move(lock));
-  generatePendingCovers();
 }
 
 void LibraryListActivity::drawFooter() {
