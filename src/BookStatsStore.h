@@ -73,6 +73,10 @@ class BookStatsStore : public PersistableStore<BookStatsStore> {
   bool recover();
   // `counted`: the log is already part of these stats, so an entry whose book cannot be told is skipped.
   bool importLog(SessionLogForEachFn forEach, bool counted);
+  // Keeps the row's share of the totals after the row is gone.
+  void retire(const BookStat& stat);
+  // Adds a row, growing in small steps: doubling would hold up to three times the rows in memory.
+  static void addRow(std::vector<BookStat>& rows, BookStat row);
   static void accumulateDay(std::array<DayStat, 7>& target, int32_t day, uint32_t seconds);
 
  public:

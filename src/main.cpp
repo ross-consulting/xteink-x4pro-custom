@@ -285,37 +285,45 @@ void handleSlideSwitch() {
   LOG_INF("SWITCH", "Slide switch %s", on ? "on" : "off");
 }
 
-// Switches Night Mode and light warmth when a scheduled night starts or ends, and only then, so
-// a manual change lasts until the next switch.
+// Switches Night Mode and light warmth when a scheduled night starts or ends or Night Warmth is
+// edited, and only then, so a manual change lasts until the next switch.
 void applyNightSchedule() {
   using namespace night_schedule;
+  constexpr unsigned long SAVE_RETRY_MS = 10 * 60 * 1000;  // sparse, for a card that keeps failing
+  static bool unsaved = false;
+  static unsigned long saveTriedAt = 0;
+  const auto save = [] {
+    saveTriedAt = millis();
+    unsaved = !SETTINGS.saveToFile();
+    if (unsaved) LOG_ERR("NIGHT", "Cannot save the night schedule state");
+  };
+  if (unsaved && millis() - saveTriedAt >= SAVE_RETRY_MS) save();
+
   uint8_t wanted = SETTINGS.nightScheduleMode & ALL;
-  const uint8_t applied = SETTINGS.nightScheduleApplied & ALL;
-  if (wanted == 0 && applied == 0) return;
+  if (wanted == 0 && (SETTINGS.nightScheduleApplied & ALL) == 0) return;
   if (wanted != 0) {
     const auto now = static_cast<time_t>(readingSessionLog::clockNow());
     tm local{};
     if (now <= 0 || !localtime_r(&now, &local)) return;
     if (!isNight(local.tm_hour, SETTINGS.nightStartHour, SETTINGS.nightEndHour)) wanted = 0;
   }
-  // The slide switch's position decides Night Mode when it is bound to it.
-  if (slideSwitchOwns(CrossPointSettings::SLIDE_SWITCH_NIGHT_MODE)) wanted &= static_cast<uint8_t>(~INVERT);
-  if (!Frontlight.present() || !Frontlight.hasColorTemperature()) wanted &= static_cast<uint8_t>(~WARM_LIGHT);
-  const uint8_t changed = wanted ^ applied;
-  if (changed == 0) return;
+  const State before{SETTINGS.nightScheduleApplied, SETTINGS.screenInverted, SETTINGS.frontlightWarmth,
+                     SETTINGS.dayWarmth, SETTINGS.nightWarmthApplied};
+  const State after = nextState(before, wanted, SETTINGS.nightWarmth,
+                                slideSwitchOwns(CrossPointSettings::SLIDE_SWITCH_NIGHT_MODE),
+                                Frontlight.present() && Frontlight.hasColorTemperature());
+  if (after == before) return;
 
-  if ((changed & INVERT) != 0 && !slideSwitchOwns(CrossPointSettings::SLIDE_SWITCH_NIGHT_MODE)) {
-    SETTINGS.screenInverted = (wanted & INVERT) != 0 ? 1 : 0;
-  }
-  if ((changed & WARM_LIGHT) != 0) {
-    if ((wanted & WARM_LIGHT) != 0) SETTINGS.dayWarmth = SETTINGS.frontlightWarmth;
-    SETTINGS.frontlightWarmth = (wanted & WARM_LIGHT) != 0 ? SETTINGS.nightWarmth : SETTINGS.dayWarmth;
-    Frontlight.setWarmth(SETTINGS.frontlightWarmth);
-  }
-  SETTINGS.nightScheduleApplied = wanted;
-  if (!SETTINGS.saveToFile()) LOG_ERR("NIGHT", "Cannot save the night schedule state");
-  activityManager.requestUpdate();
-  LOG_INF("NIGHT", "Night schedule %s", wanted != 0 ? "on" : "off");
+  SETTINGS.nightScheduleApplied = after.applied;
+  SETTINGS.screenInverted = after.inverted;
+  SETTINGS.frontlightWarmth = after.warmth;
+  SETTINGS.dayWarmth = after.dayWarmth;
+  SETTINGS.nightWarmthApplied = after.nightWarmthApplied;
+  if (after.warmth != Frontlight.warmth()) Frontlight.setWarmth(after.warmth);
+  save();
+  // An open light panel notices a new warmth itself; no other screen shows it.
+  if (after.inverted != before.inverted) activityManager.requestUpdate();
+  LOG_INF("NIGHT", "Night schedule %s", after.applied != 0 ? "on" : "off");
 }
 
 // Bluetooth page turner (lib/BlePageTurner): what the module may ask of this firmware. The module
@@ -835,17 +843,9 @@ void setup() {
   // UTC-offset setting on first boot after the update).
   timezones::applyToClock();
   RECENT_BOOKS.loadFromFile();
-  if (BOOK_STATS.load() != BookStatsStore::LoadResult::Unreadable) {
-    BOOK_STATS.importSessionLogOnce(&readingSessionLog::forEach);
-  }
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
-  KOREADER_STORE.loadFromFile();
-  OPDS_STORE.loadFromFile();
-  OPDS_TOKENS.loadFromFile();
-  LCP_PASSPHRASES.loadFromFile();
   UITheme::getInstance().reload();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
-  pluginevents::refreshSubscriptions();
   // Seed the system clock from the battery-backed RTC: on RTC boards it is the
   // only real clock across power-off, and time() is what plugin event
   // timestamps, TLS and file dates read. Placed before trustedtime::init(),
@@ -900,6 +900,11 @@ void setup() {
     case HalGPIO::WakeupReason::Other:
     default:
       break;
+  }
+
+  // After the rejected wakes above, and after the clock is set: the import skips dates in the future.
+  if (BOOK_STATS.load() != BookStatsStore::LoadResult::Unreadable) {
+    BOOK_STATS.importSessionLogOnce(&readingSessionLog::forEach);
   }
 
   // Restore the light only after accepting the wake, so rejected wakes stay dark.
@@ -977,6 +982,20 @@ void setup() {
 
   const bool isSharedBackPower = (BoardConfig::ACTIVE.input.back == BoardConfig::ACTIVE.input.power &&
                                   BoardConfig::ACTIVE.input.back != BoardConfig::PIN_UNASSIGNED);
+  const bool resumeBook =
+      !recoveryFirmwareMode && !rebootedFromPanic && resume != BootResume::Silent && !APP_STATE.openEpubPath.empty() &&
+      APP_STATE.lastSleepFromReader && APP_STATE.readerActivityLoadCount == 0 &&
+      (isSharedBackPower || !mappedInputManager.isPressed(MappedInputManager::Button::Back));
+  // Nothing in the reader's first paint reads these, so there they load while the page is drawn.
+  const auto loadServiceStores = [] {
+    KOREADER_STORE.loadFromFile();
+    OPDS_STORE.loadFromFile();
+    OPDS_TOKENS.loadFromFile();
+    LCP_PASSPHRASES.loadFromFile();
+    pluginevents::refreshSubscriptions();
+  };
+  if (!resumeBook) loadServiceStores();
+
   if (recoveryFirmwareMode) {
     // Skip normal home/reader routing: jump straight into the SD firmware picker.
     activityManager.replaceActivity(
@@ -999,9 +1018,7 @@ void setup() {
     // through to the sleep-wake "resume reader" logic, which fires on stale
     // openEpubPath + lastSleepFromReader from a prior session.
     activityManager.goHome();
-  } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
-             (!isSharedBackPower && mappedInputManager.isPressed(MappedInputManager::Button::Back)) ||
-             APP_STATE.readerActivityLoadCount > 0) {
+  } else if (!resumeBook) {
     // Boot to home screen if no book is open, last sleep was not from reader, back button is held, or reader activity
     // crashed (indicated by readerActivityLoadCount > 0)
     activityManager.goHome(HomeMenuItem::NONE, cleanInitialHome);
@@ -1012,6 +1029,8 @@ void setup() {
     APP_STATE.readerActivityLoadCount++;
     APP_STATE.saveToFile();
     activityManager.goToReader(path, allowFastInitialReaderRefresh);
+    activityManager.startRequestedUpdate();
+    loadServiceStores();
   }
 
   if (resume == BootResume::Silent) {

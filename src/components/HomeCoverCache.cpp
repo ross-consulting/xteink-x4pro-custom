@@ -3,6 +3,7 @@
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
 #include <Logging.h>
+#include <Memory.h>
 
 #include <algorithm>
 
@@ -23,7 +24,8 @@ void HomeCoverCache::begin() {
 
 void HomeCoverCache::beginLru(const size_t maxEntries) {
   lruMaxEntries = maxEntries;
-  lruEntries.clear();
+  lruEntries.reset();
+  lruEntryCount = 0;
   lruPool.reset();
   lruSlotStride = 0;
   lruClock = 0;
@@ -32,9 +34,9 @@ void HomeCoverCache::beginLru(const size_t maxEntries) {
 void HomeCoverCache::invalidate() {
   coverCacheUsed = 0;
   cachedCovers.fill(CachedCover{});
-  for (auto& entry : lruEntries) {
-    entry.valid = false;
-    entry.path.clear();
+  for (size_t i = 0; i < lruEntryCount; ++i) {
+    lruEntries[i].valid = false;
+    lruEntries[i].path.clear();
   }
   lruClock = 0;
 }
@@ -89,19 +91,22 @@ bool HomeCoverCache::ensureLruPool(const size_t neededBytes) {
   // slot alignment fits inside the same fixed-stride PSRAM pool.
   const size_t desiredStride = neededBytes + static_cast<size_t>(std::max(renderer.getScreenWidth(),
                                                                           renderer.getScreenHeight()));
-  if (lruPool && neededBytes <= lruSlotStride && !lruEntries.empty()) return true;
+  if (lruPool && neededBytes <= lruSlotStride && lruEntryCount > 0) return true;
 
   lruPool.reset();
-  lruEntries.clear();
+  lruEntries.reset();
+  lruEntryCount = 0;
   lruSlotStride = 0;
 
   // Step down capacity cleanly if PSRAM is tight or absent (non-PSRAM boards).
   for (size_t count = lruMaxEntries; count >= 6; count /= 2) {
     auto buf = HalMemory::allocatePsram(count * desiredStride);
-    if (buf) {
+    auto entries = buf ? makeUniqueNoThrow<LruEntry[]>(count) : nullptr;
+    if (entries) {
       lruPool = std::move(buf);
       lruSlotStride = desiredStride;
-      lruEntries.resize(count);
+      lruEntries = std::move(entries);
+      lruEntryCount = count;
       LOG_INF("LIB", "PSRAM cover LRU cache: %u slots (%u KB)", unsigned(count),
               unsigned((count * desiredStride) / 1024));
       return true;
@@ -113,8 +118,8 @@ bool HomeCoverCache::ensureLruPool(const size_t neededBytes) {
 
 bool HomeCoverCache::hasCachedPath(const std::string& path) const {
   if (path.empty() || !lruPool) return false;
-  for (const auto& entry : lruEntries) {
-    if (entry.valid && entry.path == path) return true;
+  for (size_t i = 0; i < lruEntryCount; ++i) {
+    if (lruEntries[i].valid && lruEntries[i].path == path) return true;
   }
   return false;
 }
@@ -123,7 +128,7 @@ bool HomeCoverCache::paintByPath(const fui::Rect rect, const std::string& path) 
   if (path.empty()) return false;
   if (lruPool) {
     uint8_t* const base = lruPool.get();
-    for (size_t i = 0; i < lruEntries.size(); ++i) {
+    for (size_t i = 0; i < lruEntryCount; ++i) {
       auto& entry = lruEntries[i];
       if (entry.valid && entry.path == path && entry.rect.x == rect.x && entry.rect.y == rect.y &&
           entry.rect.width == rect.width && entry.rect.height == rect.height &&
@@ -141,7 +146,7 @@ bool HomeCoverCache::paintByPath(const fui::Rect rect, const std::string& path) 
   if (needed > 0 && ensureLruPool(needed)) {
     size_t victim = 0;
     uint32_t oldest = UINT32_MAX;
-    for (size_t i = 0; i < lruEntries.size(); ++i) {
+    for (size_t i = 0; i < lruEntryCount; ++i) {
       // Reuse same-path slot (e.g. moved to a different column) or any free slot first.
       if (!lruEntries[i].valid || lruEntries[i].path == path) {
         victim = i;

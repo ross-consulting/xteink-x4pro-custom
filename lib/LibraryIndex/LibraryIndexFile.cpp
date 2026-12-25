@@ -11,6 +11,11 @@
 #include "LibraryText.h"
 
 namespace library {
+namespace {
+constexpr uint32_t SCAN_WINDOW_BYTES = 4096;
+constexpr uint32_t FOLDER_WINDOW_BYTES = 512;
+constexpr uint32_t BLOB_WINDOW_BYTES = 2 * CLIX_ALIGN;
+}  // namespace
 
 LibraryIndexFile::~LibraryIndexFile() { close(); }
 
@@ -47,10 +52,83 @@ bool LibraryIndexFile::openImpl(const char* path, const bool acceptStaleFold) {
 void LibraryIndexFile::close() {
   if (file.isOpen()) file.close();
   opened = false;
+  setBuffered(false);
+}
+
+bool LibraryIndexFile::Window::allocate(const uint32_t bytes) {
+  if (data) return true;
+  data = makeUniqueNoThrow<uint8_t[]>(bytes);
+  capacity = data ? bytes : 0;
+  length = 0;
+  return static_cast<bool>(data);
+}
+
+void LibraryIndexFile::Window::release() {
+  data.reset();
+  capacity = 0;
+  length = 0;
+}
+
+bool LibraryIndexFile::Window::holds(const uint32_t offset, const size_t len) const {
+  return offset >= start && offset - start <= length && len <= length - (offset - start);
+}
+
+void LibraryIndexFile::setBuffered(const bool on) {
+  folderWindow.release();
+  recordWindow.release();
+  nameWindow.release();
+  buffered = on && opened;
+  if (!buffered) return;
+  if (!recordWindow.allocate(SCAN_WINDOW_BYTES) || !nameWindow.allocate(SCAN_WINDOW_BYTES)) {
+    LOG_ERR("LIBIDX", "OOM: scan buffers; reading directly");
+  }
+}
+
+void LibraryIndexFile::prefetchNames(const ClixRecord& record) {
+  if (!opened || buffered || record.nameOff >= head.nameLen || !nameWindow.allocate(BLOB_WINDOW_BYTES)) return;
+  const uint32_t offset = head.nameStart + record.nameOff;
+  // Up to the end of the next sector; a longer blob is finished with direct reads.
+  fillWindow(nameWindow, offset, BLOB_WINDOW_BYTES - offset % CLIX_ALIGN);
+}
+
+LibraryIndexFile::Window* LibraryIndexFile::windowFor(const uint32_t offset) {
+  Window* window = nullptr;
+  if (offset >= head.nameStart) {
+    window = &nameWindow;
+  } else if (offset >= head.recordStart && offset < head.permStart) {
+    window = &recordWindow;
+  } else if (offset >= head.folderStart && offset < head.recordStart) {
+    window = &folderWindow;
+  }
+  return window != nullptr && window->data ? window : nullptr;
+}
+
+// Never asks for bytes past the end of the file. A failure here is not an I/O
+// error yet: the caller still tries the exact read.
+bool LibraryIndexFile::fillWindow(Window& window, const uint32_t offset, const uint32_t len) {
+  window.length = 0;
+  if (offset >= head.selfSize) return false;
+  const uint32_t want = std::min({len, window.capacity, head.selfSize - offset});
+  if (!file.seekSet(offset) || file.read(window.data.get(), want) != static_cast<int>(want)) return false;
+  window.start = offset;
+  window.length = want;
+  return true;
 }
 
 bool LibraryIndexFile::readAt(const uint32_t offset, void* dst, const size_t len) {
   if (!opened) return false;
+  if (Window* const window = windowFor(offset); window != nullptr && len <= window->capacity) {
+    // A prefetched name blob is not read ahead: outside a scan the next name is elsewhere.
+    if (!window->holds(offset, len) && (buffered || window != &nameWindow)) {
+      const uint32_t sector = offset - offset % CLIX_ALIGN;
+      const bool fits = offset - sector + len <= window->capacity;
+      fillWindow(*window, fits ? sector : offset, window->capacity);
+    }
+    if (window->holds(offset, len)) {
+      memcpy(dst, window->data.get() + (offset - window->start), len);
+      return true;
+    }
+  }
   // Every offset handed to this function comes from the header, and the header
   // was validated against the real file size, so a short read means the card
   // changed under us rather than a bad computation.
@@ -294,8 +372,9 @@ bool LibraryIndexFile::readPath(const ClixRecord& record, std::string& out) {
   if (!opened || record.folderId >= head.folderCount) return false;
 
   // Folder records are variable length, so reaching folder n means walking the
-  // n preceding length bytes. At one seek per folder this is only done when a
-  // book is opened or its details are shown, never while paging.
+  // n preceding length bytes. The Library's cover grid does this for every cover,
+  // so the walk goes through a small buffer kept until close.
+  folderWindow.allocate(FOLDER_WINDOW_BYTES);
   uint32_t offset = head.folderStart;
   const uint32_t folderEnd = head.folderStart + head.folderLen;
   for (uint16_t i = 0; i <= record.folderId; i++) {

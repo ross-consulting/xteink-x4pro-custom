@@ -27,6 +27,9 @@ class FrontlightPanelActivity final : public Activity, private UiAppHost {
   // touched-by-the-user flag: onExit() must not persist a mirror that never
   // reflected user intent in the first place.
   bool lightOnChanged = false;
+  // Warmth goes into SETTINGS at once, so a night starting under the panel keeps it as the day
+  // warmth; the file is written on the way out.
+  bool warmthChanged = false;
   bool draggingSlider = false;
   // The touch tile toggles SETTINGS.touchReaderControls between off and this
   // remembered value. Seeded from the setting in onEnter().
@@ -56,9 +59,10 @@ class FrontlightPanelActivity final : public Activity, private UiAppHost {
   int computePanelBottom() const;
   void adjustBrightness(int delta);
   void adjustWarmth(int delta);
+  void setWarmth(uint8_t percent);
   void toggleLight();
   void runTile(int idx);
-  // Copy the panel's live brightness/warmth/lightOn into SETTINGS and save if
+  // Copy the panel's live brightness/lightOn into SETTINGS and save if
   // anything actually changed. onExit() runs it on every way out.
   void persistLightSettings();
   void close();

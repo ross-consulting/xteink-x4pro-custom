@@ -77,6 +77,16 @@ const BookStat* ReadingStatsActivity::bookAt(const int row) const {
   return sortedIndices[i] < stats.size() ? &stats[sortedIndices[i]] : nullptr;
 }
 
+bool ReadingStatsActivity::isOnCard(const int row, const BookStat& book) {
+  if (book.path.empty()) return false;
+  if (!cardStates) return Storage.exists(book.path.c_str());
+  CardState& state = cardStates[row - FIRST_BOOK_ROW];
+  if (state == CardState::Unknown) {
+    state = Storage.exists(book.path.c_str()) ? CardState::Present : CardState::Missing;
+  }
+  return state == CardState::Present;
+}
+
 void ReadingStatsActivity::onBackButton() { activityManager.goHome(HomeMenuItem::READING_STATS); }
 
 void ReadingStatsActivity::onEnter() {
@@ -95,6 +105,7 @@ void ReadingStatsActivity::onEnter() {
   }
 
   sortedIndices.reset();
+  cardStates.reset();
   sortedCount = 0;
   maxBookSeconds = 1;
 
@@ -112,6 +123,7 @@ void ReadingStatsActivity::onEnter() {
         if (sa.pagesRead != sb.pagesRead) return sa.pagesRead > sb.pagesRead;
         return sa.lastReadTimestamp > sb.lastReadTimestamp;
       });
+      cardStates = makeUniqueNoThrow<CardState[]>(count);
       sortedCount = static_cast<uint16_t>(count);
       maxBookSeconds = std::max<uint64_t>(1, stats[order[0]].activeSeconds);
       sortedIndices = std::move(order);
@@ -383,13 +395,12 @@ void ReadingStatsActivity::buildScreen(UiScreen& screen) {
     int16_t y = static_cast<int16_t>(rowRect.y + ROW_PAD_Y);
 
     // Line 1: Title + Status Badge
-    const bool onCard = !book.path.empty() && Storage.exists(book.path.c_str());
     char badgeBuf[24] = {};
     bool pillBadge = false;
     if (book.completed) {
       snprintf(badgeBuf, sizeof(badgeBuf), "%s", tr(STR_STATS_FINISHED));
       pillBadge = true;
-    } else if (!onCard) {
+    } else if (!isOnCard(i, book)) {
       snprintf(badgeBuf, sizeof(badgeBuf), "%s", tr(STR_STATS_NOT_ON_CARD));
     } else if (book.progressBp > 0) {
       const unsigned pct = std::min<unsigned>(100u, (book.progressBp + 50u) / 100u);

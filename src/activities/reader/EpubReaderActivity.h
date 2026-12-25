@@ -185,6 +185,19 @@ class EpubReaderActivity final : public ReaderActivity {
   // Returns true if a repaint was requested (caller should skip idle prewarm for this frame).
   bool backgroundBuildTick();
   void idlePrewarmTick();
+  // The next chapter, built in idle frames while the last pages of this one are read, so that turning
+  // into it finds its pages on the card. Never alive next to a build of the current chapter: both use
+  // the book's one CSS parser. Any input drops it first; the pages built so far are kept.
+  std::unique_ptr<Section> nextSection;
+  HalMemory::PsramBuffer nextBuildFrame;  // the shown page, put back after a step borrowed the framebuffer
+  std::atomic<bool> nextBuildActive{false};  // nextSection exists, for readers without the render lock
+  int nextBuildTriedPage = -1;  // one attempt per shown page, so an interrupted one gets another chance
+  void nextChapterTick();
+  void dropNextChapterBuild();  // Caller holds RenderLock.
+  static constexpr int NEXT_BUILD_PAGES_LEFT = 5;
+  static constexpr unsigned long NEXT_BUILD_IDLE_MS = 1500;
+  // An interrupted unpacking starts over, so a very large chapter would hardly ever finish.
+  static constexpr size_t NEXT_BUILD_MAX_BYTES = 1024 * 1024;
   bool anyButtonPressed() const;
   // A background build failed in this spine. The error would likely recur, so from then on the
   // spine is built only as far as the reader goes; pages from earlier build steps stay readable.
@@ -305,6 +318,8 @@ class EpubReaderActivity final : public ReaderActivity {
   int pageEndPercent() const;
   void renderBook() override;
   void onEndOfBookRendered() override;
+  // Recents removal and the /Read move of a finished book, undone when the reader goes back into it.
+  void updateFinishActions(bool atEndOfBook);
 
  public:
   explicit EpubReaderActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string bookPath,
@@ -312,6 +327,7 @@ class EpubReaderActivity final : public ReaderActivity {
       : ReaderActivity("EpubReader", renderer, mappedInput, std::move(bookPath), allowFastInitialRefresh) {}
   ~EpubReaderActivity() override;
 
+  void onExit() override;
   void loop() override;
   void prepareForSleep() override;
   void render(RenderLock&& lock) override;

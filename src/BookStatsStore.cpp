@@ -11,6 +11,7 @@
 namespace {
 constexpr size_t MAX_TITLE_BYTES = 80;
 constexpr size_t MAX_AUTHOR_BYTES = 80;
+constexpr size_t ROW_GROWTH = 32;
 
 std::string truncateUtf8(const std::string& s, const size_t maxBytes) {
   if (s.size() <= maxBytes) return s;
@@ -37,6 +38,18 @@ void BookStatsStore::accumulateDay(std::array<DayStat, 7>& target, const int32_t
     target[slot].day = day;
     target[slot].seconds = seconds;
   }
+}
+
+void BookStatsStore::addRow(std::vector<BookStat>& rows, BookStat row) {
+  if (rows.size() == rows.capacity()) rows.reserve(rows.size() + ROW_GROWTH);
+  rows.push_back(std::move(row));
+}
+
+void BookStatsStore::retire(const BookStat& stat) {
+  retired.pages += stat.pagesRead;
+  retired.seconds += stat.activeSeconds;
+  if (stat.completed) retired.completed++;
+  retired.books++;
 }
 
 void BookStatsStore::clear() {
@@ -79,10 +92,7 @@ void BookStatsStore::recordSession(const std::string& path, const std::string& t
         return a.lastReadTimestamp < b.lastReadTimestamp;
       });
       if (minIt != stats.end()) {
-        retired.pages += minIt->pagesRead;
-        retired.seconds += minIt->activeSeconds;
-        if (minIt->completed) retired.completed++;
-        retired.books++;
+        retire(*minIt);
         stats.erase(minIt);
       }
     }
@@ -97,7 +107,7 @@ void BookStatsStore::recordSession(const std::string& path, const std::string& t
     stat.progressBp = clampedProgress;
     stat.completed = completed;
     addPace(stat.pace, pace);
-    stats.push_back(std::move(stat));
+    addRow(stats, std::move(stat));
   }
 
   if (seconds >= MIN_SESSION_SECONDS) {
@@ -228,6 +238,11 @@ bool BookStatsStore::importLog(const SessionLogForEachFn forEach, const bool cou
       }
     }
     if (it == list.end() && c.counted && (ambiguous || c.evicted)) return;
+    // Another book's title: that book was read under this path or file name and is in the retired totals.
+    if (it != list.end() && c.counted && c.evicted && !it->title.empty() && entry.title && entry.title[0] != '\0' &&
+        it->title != truncateUtf8(entry.title, MAX_TITLE_BYTES)) {
+      return;
+    }
 
     if (it != list.end()) {
       const size_t idx = static_cast<size_t>(it - list.begin());
@@ -265,7 +280,7 @@ bool BookStatsStore::importLog(const SessionLogForEachFn forEach, const bool cou
     stat.progressBp = bp;
     stat.completed = done;
     const size_t idx = list.size();
-    list.push_back(std::move(stat));
+    addRow(list, std::move(stat));
     c.slots[idx].seconds = entry.seconds;
     c.slots[idx].pages = entry.pages;
     c.slots[idx].latestEndTs = endTs;
@@ -291,6 +306,8 @@ bool BookStatsStore::importLog(const SessionLogForEachFn forEach, const bool cou
       working[i].lastReadTimestamp = slot.latestEndTs;
     }
   }
+
+  slots.reset();  // saving needs the memory
 
   const StatTotals prevRetired = retired;
   const bool prevImported = importedSessions;
@@ -358,7 +375,14 @@ void BookStatsStore::updatePath(const std::string& oldPath, const std::string& n
     auto oldIt = std::find_if(stats.begin(), stats.end(), [&src](const BookStat& s) { return s.path == src; });
     if (oldIt == stats.end()) continue;
     auto newIt = std::find_if(stats.begin(), stats.end(), [&dst](const BookStat& s) { return s.path == dst; });
-    if (newIt != stats.end() && newIt != oldIt) {
+    if (newIt != stats.end() && newIt != oldIt && !newIt->title.empty() && !oldIt->title.empty() &&
+        newIt->title != oldIt->title) {
+      // The row belongs to another book that is no longer at this path.
+      retire(*newIt);
+      *newIt = std::move(*oldIt);
+      newIt->path = dst;
+      stats.erase(oldIt);
+    } else if (newIt != stats.end() && newIt != oldIt) {
       newIt->pagesRead += oldIt->pagesRead;
       newIt->activeSeconds += oldIt->activeSeconds;
       addPace(newIt->pace, oldIt->pace);

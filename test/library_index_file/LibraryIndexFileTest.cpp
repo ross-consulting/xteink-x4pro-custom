@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "LibraryIndexFile.h"
+#include "Memory.h"
 #include "NextInSeries.h"
 
 namespace {
@@ -14,6 +15,53 @@ std::vector<uint8_t> makeBlob(const uint64_t pathHash, const std::initializer_li
   std::memcpy(blob.data(), &pathHash, sizeof(pathHash));
   std::copy(fields.begin(), fields.end(), blob.begin() + sizeof(pathHash));
   return blob;
+}
+
+std::string numbered(const char* prefix, const unsigned value) {
+  std::string digits = std::to_string(value);
+  digits.insert(0, 4 - digits.size(), '0');
+  return prefix + digits;
+}
+
+// Book i is /fNNNN/bNNNN, number i + 1 of one series.
+std::vector<uint8_t> makeSeriesLibrary(const uint16_t count, const std::string& series) {
+  library::ClixHeader header{};
+  std::memcpy(header.magic, library::CLIX_MAGIC, sizeof(header.magic));
+  header.formatVersion = library::CLIX_FORMAT_VERSION;
+  header.foldVersion = library::CLIX_FOLD_VERSION;
+  header.bookCount = count;
+  header.folderCount = count;
+  std::string folders;
+  std::string blob;
+  std::vector<library::ClixRecord> records;
+  for (uint16_t i = 0; i < count; i++) {
+    const std::string folder = numbered("/f", i);
+    const std::string name = numbered("b", i);
+    const std::string path = folder + "/" + name;
+    const uint64_t hash = library::clixPathHash(path.data(), path.size());
+    const float rank = static_cast<float>(i + 1);
+    library::ClixRecord record{};
+    record.nameOff = static_cast<uint32_t>(blob.size());
+    record.nameLen = static_cast<uint8_t>(name.size());
+    record.folderId = i;
+    records.push_back(record);
+    folders += static_cast<char>(folder.size());
+    folders += folder;
+    blob.append(reinterpret_cast<const char*>(&hash), sizeof(hash));
+    blob += name;
+    blob.append(3, '\0');
+    blob += static_cast<char>(series.size());
+    blob += series;
+    blob += static_cast<char>(sizeof(rank));
+    blob.append(reinterpret_cast<const char*>(&rank), sizeof(rank));
+  }
+  library::layoutSections(header, static_cast<uint32_t>(folders.size()), static_cast<uint32_t>(blob.size()));
+  std::vector<uint8_t> bytes(header.selfSize, 0);
+  std::memcpy(bytes.data(), &header, sizeof(header));
+  std::memcpy(bytes.data() + header.folderStart, folders.data(), folders.size());
+  std::memcpy(bytes.data() + header.recordStart, records.data(), records.size() * sizeof(library::ClixRecord));
+  std::memcpy(bytes.data() + header.nameStart, blob.data(), blob.size());
+  return bytes;
 }
 
 }  // namespace
@@ -330,4 +378,96 @@ TEST(LibraryIndexFile, FindsTheNextNumberedBookOfTheSeries) {
     EXPECT_FALSE(library::findNextInSeries(index, pathOf(books[last]), anyFile, next)) << last;
   }
   EXPECT_FALSE(library::findNextInSeries(index, "/x/missing", anyFile, next));
+}
+
+TEST(LibraryIndexFile, BufferedScanReadsTheSameBooksWithFewReads) {
+  constexpr uint16_t COUNT = 1000;
+  Storage.setFile("/library.clx", makeSeriesLibrary(COUNT, "Dune"));
+  library::LibraryIndexFile index;
+  ASSERT_TRUE(index.open("/library.clx"));
+  const auto scan = [&index] {
+    HalFile::reads = 0;
+    for (uint16_t i = 0; i < COUNT; i++) {
+      library::ClixRecord record{};
+      std::string name;
+      std::string series;
+      std::optional<float> rank;
+      ASSERT_TRUE(index.readRecord(i, record));
+      ASSERT_TRUE(index.readName(record, name));
+      ASSERT_TRUE(index.readSeries(record, series, rank));
+      ASSERT_EQ(name, numbered("b", i));
+      ASSERT_EQ(series, "Dune");
+      ASSERT_EQ(rank, static_cast<float>(i + 1));
+    }
+  };
+  index.setBuffered(true);
+  scan();
+  EXPECT_LT(HalFile::reads, 60u);
+
+  index.setBuffered(false);
+  scan();
+  const unsigned direct = HalFile::reads;
+  EXPECT_GT(direct, COUNT * 5u);
+
+  failArrayAllocations = true;
+  index.setBuffered(true);
+  scan();
+  failArrayAllocations = false;
+  EXPECT_EQ(HalFile::reads, direct);
+  EXPECT_FALSE(index.ioFailed());
+}
+
+TEST(LibraryIndexFile, BuffersDoNotSurviveReopening) {
+  library::LibraryIndexFile index;
+  library::ClixRecord record{};
+  std::string series;
+  std::optional<float> rank;
+  for (const char* expected : {"Dune", "Emma"}) {
+    Storage.setFile("/library.clx", makeSeriesLibrary(3, expected));
+    ASSERT_TRUE(index.open("/library.clx"));
+    index.setBuffered(true);
+    ASSERT_TRUE(index.readRecord(0, record));
+    ASSERT_TRUE(index.readSeries(record, series, rank));
+    EXPECT_EQ(series, expected);
+    index.close();
+  }
+}
+
+TEST(LibraryIndexFile, PrefetchedNamesNeedNoFurtherReads) {
+  Storage.setFile("/library.clx", makeSeriesLibrary(3, "Dune"));
+  library::LibraryIndexFile index;
+  ASSERT_TRUE(index.open("/library.clx"));
+  for (const uint16_t ordinal : {2, 0}) {
+    library::ClixRecord record{};
+    ASSERT_TRUE(index.readRecord(ordinal, record));
+    HalFile::reads = 0;
+    index.prefetchNames(record);
+    std::string text;
+    std::optional<float> rank;
+    ASSERT_TRUE(index.readSourceAuthor(record, text));
+    ASSERT_TRUE(index.readSeries(record, text, rank));
+    EXPECT_EQ(text, "Dune");
+    EXPECT_EQ(rank, static_cast<float>(ordinal + 1));
+    EXPECT_EQ(HalFile::reads, 1u);
+  }
+}
+
+TEST(LibraryIndexFile, NextInSeriesAndFolderWalkStayCheapInALargeLibrary) {
+  constexpr uint16_t COUNT = 1000;
+  Storage.setFile("/library.clx", makeSeriesLibrary(COUNT, "Dune"));
+  library::LibraryIndexFile index;
+  ASSERT_TRUE(index.open("/library.clx"));
+  library::NextInSeries next;
+  HalFile::reads = 0;
+  ASSERT_TRUE(library::findNextInSeries(index, "/f0997/b0997", [](const char*) { return true; }, next));
+  EXPECT_EQ(next.path, "/f0998/b0998");
+  EXPECT_LT(HalFile::reads, 150u);
+
+  library::ClixRecord record{};
+  std::string path;
+  ASSERT_TRUE(index.readRecord(COUNT - 1, record));
+  HalFile::reads = 0;
+  ASSERT_TRUE(index.readPath(record, path));
+  EXPECT_EQ(path, "/f0999/b0999");
+  EXPECT_LT(HalFile::reads, 25u);
 }

@@ -51,7 +51,7 @@ bool BookStatsStore::recover() {
     const auto it = std::find_if(stats.begin(), stats.end(), [&s](const BookStat& row) { return row.path == s.path; });
     if (it == stats.end()) {
       if (stats.size() < MAX_STATS) {
-        stats.push_back(s);
+        addRow(stats, s);
       } else {
         retired.pages += s.pagesRead;
         retired.seconds += s.activeSeconds;

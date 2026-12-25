@@ -652,7 +652,7 @@ TEST_F(LibraryBuilderTest, ReadWriteCloseAndAllocationFailuresRetainPreviousInde
   EXPECT_EQ(fake::files[INDEX]->bytes, old);
 }
 
-TEST_F(LibraryBuilderTest, TruncatedPersistedPathHashAbortsAndRetainsTheLiveIndex) {
+TEST_F(LibraryBuilderTest, RecordWithATruncatedPathHashIsReadAgain) {
   initial();
   auto& bytes = fake::files[INDEX]->bytes;
   ClixHeader header{};
@@ -661,12 +661,36 @@ TEST_F(LibraryBuilderTest, TruncatedPersistedPathHashAbortsAndRetainsTheLiveInde
   std::memcpy(&record, bytes.data() + recordOffset(header, 0), sizeof(record));
   record.nameOff = header.nameLen - 4;
   std::memcpy(bytes.data() + recordOffset(header, 0), &record, sizeof(record));
-  const auto corrupted = bytes;
+  fake::parses = 0;
 
-  EXPECT_FALSE(buildLibraryIndex("/", stats, true));
-  EXPECT_EQ(fake::files[INDEX]->bytes, corrupted);
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(fake::parses, 1u);
+  EXPECT_TRUE(stats.indexReplaced);
   EXPECT_FALSE(Storage.exists("/.crosspoint/library.stage"));
   EXPECT_FALSE(Storage.exists("/.crosspoint/library.stage.f"));
+
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  ASSERT_EQ(index.bookCount(), 2);
+  std::vector<std::string> paths = {pathAt(index, SortOrder::TitleAsc, 0), pathAt(index, SortOrder::TitleAsc, 1)};
+  std::sort(paths.begin(), paths.end());
+  EXPECT_EQ(paths, (std::vector<std::string>{"/a.epub", "/b.epub"}));
+}
+
+TEST_F(LibraryBuilderTest, DamagedNameBlobIsReadAgainAndRepaired) {
+  initial();
+  // The section ends with the last book's rank length, which must be 0 or 4.
+  fake::files[INDEX]->bytes.back() = 2;
+  fake::parses = 0;
+
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(fake::parses, 1u);
+  EXPECT_EQ(stats.metadataReused, 1);
+  EXPECT_TRUE(stats.indexReplaced);
+
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(fake::parses, 1u);
+  EXPECT_FALSE(stats.indexReplaced);
 }
 
 TEST_F(LibraryBuilderTest, LibrariesPastOldGateAndAtFormatCeilingKeepAllOrders) {
@@ -943,4 +967,182 @@ TEST_F(LibraryBuilderTest, DeduplicatesSameBookMetadataAcrossFolders) {
   EXPECT_NE(std::find(paths.begin(), paths.end(), "/Books/Corey/The Expanse/02 - Caliban's War.epub"), paths.end());
   EXPECT_NE(std::find(paths.begin(), paths.end(), "/Books/Corey/The Expanse/02 - Caliban's War.xtc"), paths.end());
   EXPECT_EQ(std::find(paths.begin(), paths.end(), "/Books/Corey/Corey - Caliban's War.epub"), paths.end());
+}
+
+TEST_F(LibraryBuilderTest, KeepsDifferentBooksInIndicAndUnknownScripts) {
+  struct Pair {
+    FakeMetadata first;
+    FakeMetadata second;
+  };
+  const Pair pairs[] = {
+      // Hindi, number 1 of two different series.
+      {{"\u0939\u0940\u0930\u093E", "\u0932\u0947\u0916\u0915", true, "\u0915\u093F", 1.0f},
+       {"\u092E\u094B\u0924\u0940", "\u0932\u0947\u0916\u0915", true, "\u0915\u0940", 1.0f}},
+      // Tibetan folds to nothing: titles, then authors, then series.
+      {{"\u0F40", "Someone", true, "", 1.0f}, {"\u0F41", "Someone", true, "", 1.0f}},
+      {{"Poems", "\u0F40", true, "", 1.0f}, {"Poems", "\u0F41", true, "", 1.0f}},
+      {{"Poems", "Someone", true, "\u0F40", 1.0f}, {"Poems", "Someone", true, "\u0F41", 1.0f}},
+  };
+  for (const auto& pair : pairs) {
+    fake::reset();
+    bookMetadata.clear();
+    fake::add("/a/book.epub", std::string(4000, 'a'), 100);
+    fake::add("/b/book.epub", std::string(4000, 'b'), 200);
+    bookMetadata["/a/book.epub"] = pair.first;
+    bookMetadata["/b/book.epub"] = pair.second;
+    ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+    EXPECT_EQ(stats.books, 2) << pair.first.title;
+    EXPECT_EQ(stats.duplicatesDropped, 0) << pair.first.title;
+  }
+}
+
+TEST_F(LibraryBuilderTest, AuthorsSharingACutKeyKeepTheirOwnNames) {
+  // The twelve key bytes hold four of these letters, and all three names start with the same four.
+  const std::string given = "\u0932\u093E\u0932";
+  const std::string first = "\u0930\u0935\u0940\u0928\u0926\u0915";
+  const std::string second = "\u0930\u0935\u0940\u0928\u0926\u0928";
+  fake::add("/c.epub");
+  bookMetadata["/a.epub"].author = first + " " + given;
+  bookMetadata["/b.epub"].author = second + " " + given;
+  bookMetadata["/c.epub"].author = given + " " + first;
+  initial();
+
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  ASSERT_EQ(index.bookCount(), 3);
+  for (uint16_t ordinal = 0; ordinal < 3; ordinal++) {
+    ClixRecord record{};
+    std::string path;
+    std::string author;
+    ASSERT_TRUE(index.readRecord(ordinal, record));
+    ASSERT_TRUE(index.readPath(record, path));
+    ASSERT_TRUE(index.readAuthor(record, author));
+    EXPECT_EQ(author, (path == "/b.epub" ? second : first) + " " + given) << path;
+  }
+}
+
+TEST_F(LibraryBuilderTest, TitlesThatStartAlikeAreNotReadInPairs) {
+  const auto readsFor = [this](const bool sharedStart) {
+    fake::reset();
+    bookMetadata.clear();
+    for (unsigned i = 0; i < 120; i++) {
+      const std::string path = "/v" + numbered("", i) + ".epub";
+      fake::add(path, std::string(4000, 'a'));
+      bookMetadata[path].title = sharedStart ? numbered("One Piece Volume ", i) : numbered("", i) + " One Piece Volume";
+    }
+    fake::resetIoCounters();
+    EXPECT_TRUE(buildLibraryIndex("/", stats, true));
+    EXPECT_EQ(stats.books, 120);
+    return fake::reads;
+  };
+  const unsigned distinct = readsFor(false);
+  EXPECT_LE(readsFor(true), distinct + 10u);
+}
+
+TEST_F(LibraryBuilderTest, AuthorsWithTheSameAsciiStartKeepTheirOwnNames) {
+  // The cut key is all ASCII; the names differ after it.
+  const std::string first = "Abcdefghijkl \u0E2A\u0E21\u0E0A\u0E32\u0E22";
+  const std::string second = "Abcdefghijkl \u0E2A\u0E21\u0E28\u0E23\u0E35";
+  bookMetadata["/a.epub"].author = first;
+  bookMetadata["/b.epub"].author = second;
+  initial();
+
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  for (uint16_t ordinal = 0; ordinal < 2; ordinal++) {
+    ClixRecord record{};
+    std::string path;
+    std::string author;
+    ASSERT_TRUE(index.readRecord(ordinal, record));
+    ASSERT_TRUE(index.readPath(record, path));
+    ASSERT_TRUE(index.readAuthor(record, author));
+    EXPECT_EQ(author, path == "/a.epub" ? first : second);
+  }
+}
+
+TEST_F(LibraryBuilderTest, AuthorsSharingALongFirstNameKeepTheirOwnNames) {
+  bookMetadata["/a.epub"].author = "Christopher Paolini";
+  bookMetadata["/b.epub"].author = "Hitchens, Christopher";
+  initial();
+
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  for (uint16_t ordinal = 0; ordinal < 2; ordinal++) {
+    ClixRecord record{};
+    std::string path;
+    std::string author;
+    ASSERT_TRUE(index.readRecord(ordinal, record));
+    ASSERT_TRUE(index.readPath(record, path));
+    ASSERT_TRUE(index.readAuthor(record, author));
+    EXPECT_EQ(author, path == "/a.epub" ? "Christopher Paolini" : "Christopher Hitchens");
+  }
+}
+
+TEST_F(LibraryBuilderTest, RecordWithADamagedFolderIsRepaired) {
+  initial();
+  auto& bytes = fake::files[INDEX]->bytes;
+  ClixHeader header{};
+  std::memcpy(&header, bytes.data(), sizeof(header));
+  ClixRecord record{};
+  std::memcpy(&record, bytes.data() + recordOffset(header, 0), sizeof(record));
+  record.folderId = 999;
+  std::memcpy(bytes.data() + recordOffset(header, 0), &record, sizeof(record));
+
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_TRUE(stats.indexReplaced);
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  std::string path;
+  ASSERT_TRUE(index.readRecord(0, record));
+  EXPECT_TRUE(index.readPath(record, path));
+}
+
+TEST_F(LibraryBuilderTest, AuthorOrderKeepsOneAuthorTogether) {
+  const auto rowsFor = [this](const std::string& first, const std::string& second) {
+    fake::reset();
+    bookMetadata.clear();
+    unsigned i = 0;
+    for (const char* path : {"/a.epub", "/b.epub", "/c.epub", "/d.epub"}) {
+      fake::add(path);
+      bookMetadata[path].title = numbered("Title ", i);
+      bookMetadata[path].author = i % 2 == 0 ? first : second;
+      i++;
+    }
+    EXPECT_TRUE(buildLibraryIndex("/", stats, true));
+    LibraryIndexFile index;
+    EXPECT_TRUE(index.open(INDEX));
+    std::string rows;
+    for (uint16_t row = 0; row < 4; row++) rows += pathAt(index, SortOrder::AuthorAsc, row).substr(1, 1);
+    return rows;
+  };
+  // Same surname, given names that differ only past the cut key.
+  const std::string surname = " \u0932\u093E\u0932";
+  const std::string rows = rowsFor("\u0930\u0935\u0940\u0928\u0926\u0915" + surname,
+                                   "\u0930\u0935\u0940\u0928\u0926\u0928" + surname);
+  EXPECT_TRUE(rows == "acbd" || rows == "bdac") << rows;
+  EXPECT_EQ(rowsFor("Ann Wollstonecraft", "Bob Wollstonecraft"), "acbd");
+}
+
+TEST_F(LibraryBuilderTest, RecordWithADamagedStatusKeepsItsArrivalNumber) {
+  initial();
+  auto& bytes = fake::files[INDEX]->bytes;
+  ClixHeader header{};
+  std::memcpy(&header, bytes.data(), sizeof(header));
+  ClixRecord record{};
+  std::memcpy(&record, bytes.data() + recordOffset(header, 0), sizeof(record));
+  const uint16_t firstSeen = record.firstSeen;
+  record.metadataStatus = 9;
+  std::memcpy(bytes.data() + recordOffset(header, 0), &record, sizeof(record));
+  fake::parses = 0;
+
+  ASSERT_TRUE(buildLibraryIndex("/", stats, true));
+  EXPECT_EQ(fake::parses, 1u);
+  EXPECT_EQ(stats.added, 0);
+  EXPECT_TRUE(stats.indexReplaced);
+
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  ASSERT_TRUE(index.readRecord(0, record));
+  EXPECT_EQ(record.firstSeen, firstSeen);
+  EXPECT_EQ(record.metadataStatus, CLIX_METADATA_EXTRACTED);
 }

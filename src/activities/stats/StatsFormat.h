@@ -22,6 +22,15 @@ inline void formatStatsDuration(const uint64_t seconds, char* out, const size_t 
   }
 }
 
+// Whole minutes for a calendar cell: "<1m", "5m", "75m".
+inline void formatDayMinutes(const uint32_t seconds, char* out, const size_t size) {
+  if (seconds < 60) {
+    formatStatsDuration(seconds, out, size);
+  } else {
+    snprintf(out, size, "%um", static_cast<unsigned>(seconds / 60));
+  }
+}
+
 // "12m / 30m", or "12m" without a goal.
 inline void formatGoalProgress(const uint32_t seconds, const uint32_t goalSeconds, char* out, const size_t size) {
   char read[24];

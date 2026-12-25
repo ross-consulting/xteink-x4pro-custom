@@ -115,10 +115,29 @@ constexpr CodepointRange LETTER_RANGES[] = {
     {0x3400, 0x4DBF},   {0x4E00, 0x9FFF},   {0xF900, 0xFAFF},                      // Han
     {0x1100, 0x11FF},   {0x3131, 0x318E},   {0xA960, 0xA97F},   {0xAC00, 0xD7FF},  // Hangul
     {0x20000, 0x2EBEF}, {0x2F800, 0x2FA1F}, {0x30000, 0x323AF},                    // Han extensions
+    // The scripts below include their vowel signs and viramas: without them, different words fold alike.
+    {0x0900, 0x0963},   {0x0971, 0x097F},   {0xA8E0, 0xA8F7},   {0xA8FB, 0xA8FB},
+    {0xA8FD, 0xA8FF},   {0x1CD0, 0x1CD2},   {0x1CD4, 0x1CFA},                      // Devanagari and Vedic
+    {0x0980, 0x09E3},   {0x09F0, 0x09F1},   {0x09FC, 0x09FC},   {0x09FE, 0x09FE},  // Bengali
+    {0x0A01, 0x0A5E},   {0x0A70, 0x0A75},                                          // Gurmukhi
+    {0x0A81, 0x0AE3},   {0x0AF9, 0x0AFF},                                          // Gujarati
+    {0x0B01, 0x0B63},   {0x0B71, 0x0B71},                                          // Odia
+    {0x0B82, 0x0BD7},                                                              // Tamil
+    {0x0C00, 0x0C63},                                                              // Telugu
+    {0x0C80, 0x0C83},   {0x0C85, 0x0CE3},   {0x0CF1, 0x0CF3},                      // Kannada
+    {0x0D00, 0x0D4E},   {0x0D54, 0x0D57},   {0x0D5F, 0x0D63},   {0x0D7A, 0x0D7F},  // Malayalam
+    {0x0D81, 0x0DDF},   {0x0DF2, 0x0DF3},                                          // Sinhala
+    {0x0E01, 0x0E3A},   {0x0E40, 0x0E4E},                                          // Thai
+    {0x0E81, 0x0ECE},   {0x0EDC, 0x0EDF},                                          // Lao
+    {0x1000, 0x103F},   {0x1050, 0x108F},   {0x109A, 0x109D},                      // Myanmar
+    {0x1780, 0x17D3},   {0x17D7, 0x17D7},   {0x17DC, 0x17DD},                      // Khmer
 };
 
 constexpr CodepointRange NUMBER_RANGES[] = {
     {0x0030, 0x0039}, {0x0660, 0x0669}, {0x06F0, 0x06F9}, {0x0966, 0x096F}, {0xFF10, 0xFF19},
+    {0x09E6, 0x09EF}, {0x0A66, 0x0A6F}, {0x0AE6, 0x0AEF}, {0x0B66, 0x0B6F}, {0x0BE6, 0x0BF2},
+    {0x0C66, 0x0C6F}, {0x0CE6, 0x0CEF}, {0x0D66, 0x0D6F}, {0x0DE6, 0x0DEF}, {0x0E50, 0x0E59},
+    {0x0ED0, 0x0ED9}, {0x1040, 0x1049}, {0x1090, 0x1099}, {0x17E0, 0x17E9},
 };
 
 constexpr CodepointRange MARK_RANGES[] = {
@@ -303,7 +322,7 @@ std::string cleanPersonName(const std::string_view author) {
   return collapsed;
 }
 
-std::string authorKey(const std::string_view author) {
+std::string fullAuthorKey(const std::string_view author) {
   // The same cleanup the display name gets: bracketed spans dropped
   // ("George Sand [Sand, George]") and everything after a multi-author
   // separator cut. cleanPersonName also turns "Austen, Jane" round, which makes
@@ -329,6 +348,11 @@ std::string authorKey(const std::string_view author) {
     if (!key.empty()) key.push_back(' ');
     key.append(tokens[i]);
   }
+  return key;
+}
+
+std::string authorKey(const std::string_view author) {
+  std::string key = fullAuthorKey(author);
   // Truncate on bytes, not on a token boundary. Sorting puts a short forename
   // first, so a whole-token cut would reduce "Wollstonecraft, Mary" to the key
   // "alex" and merge every Alex in the library; the byte cut keeps

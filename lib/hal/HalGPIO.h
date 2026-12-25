@@ -106,6 +106,9 @@ class HalGPIO {
   // True once since the last call if the touch controller signalled a report
   // (GT911 INT edge). Lets an idle wait end on a touch as it does on a button.
   bool consumeTouchEdge();
+  // Changes with every touch report and is never reset, so long work can watch for a touch
+  // without taking the edge from consumeTouchEdge().
+  uint32_t touchEdgeCount() const;
   // Constant false without FREEINK_CAP_TOUCH, so the compiler drops callers' touch branches.
   bool hasTouch() const {
 #if FREEINK_CAP_TOUCH

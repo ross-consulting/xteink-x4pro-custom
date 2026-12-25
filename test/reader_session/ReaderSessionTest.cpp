@@ -96,6 +96,58 @@ TEST(ReaderSession, ClampsProgressRangeAndMonotonicEnd) {
   EXPECT_EQ(session.endProgressBp(), 10000);
 }
 
+TEST(ReaderSession, LastProgressFollowsTheReaderBackFromAJump) {
+  ReaderSession session;
+  anchor(session, 1000, 100, 1000);
+  turnAndRender(session, true, true, 11000, 110, 1100);
+  turnAndRender(session, false, true, 12000, 111, 9500);
+  turnAndRender(session, true, true, 15000, 114, 9510);
+  turnAndRender(session, false, true, 16000, 115, 1100);
+  turnAndRender(session, true, true, 26000, 125, 1200);
+
+  EXPECT_EQ(session.endProgressBp(), 9510);
+  EXPECT_EQ(session.lastProgressBp(), 1200);
+
+  session.reset();
+  EXPECT_EQ(session.lastProgressBp(), 0);
+}
+
+TEST(ReaderSession, LastProgressNeedsNoClock) {
+  ReaderSession session;
+  anchor(session, 1000, 0, 1000);
+  turnAndRender(session, true, true, 11000, 0, 1100);
+
+  EXPECT_EQ(session.endProgressBp(), 0);
+  EXPECT_EQ(session.lastProgressBp(), 1100);
+}
+
+TEST(ReaderSession, LastPageCountsTowardsFinishing) {
+  ReaderSession session;
+  anchor(session, 1000, 100, 9900);
+  session.noteTurn(true, true);
+  EXPECT_TRUE(session.reachEnd(61000, 160, false, 10000, 0));
+  EXPECT_EQ(session.activeSeconds(), 60u);
+  // A repaint of the end screen finishes nothing again and adds no time.
+  EXPECT_FALSE(session.reachEnd(200000, 300, false, 10000, 0));
+  EXPECT_EQ(session.activeSeconds(), 60u);
+}
+
+TEST(ReaderSession, FinishingNeedsAForwardTurnAndAMinuteInTheBook) {
+  ReaderSession brief;
+  anchor(brief, 1000, 100, 9900);
+  brief.noteTurn(true, true);
+  EXPECT_FALSE(brief.reachEnd(60000, 159, false, 10000, 0));
+
+  ReaderSession readBefore;
+  anchor(readBefore, 1000, 100, 9900);
+  readBefore.noteTurn(true, true);
+  EXPECT_TRUE(readBefore.reachEnd(60000, 159, false, 10000, 1));
+
+  ReaderSession jumped;
+  anchor(jumped, 1000, 100, 9900);
+  EXPECT_FALSE(jumped.reachEnd(61000, 160, false, 10000, 5000));
+}
+
 TEST(ReaderSession, RequiresTenSecondsAndTrustedStart) {
   ReaderSession session;
   anchor(session, 1000, 0, 1000);

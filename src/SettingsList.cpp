@@ -169,6 +169,8 @@ constexpr SettingDef SETTINGS_TABLE[] = {
     value(StrId::STR_NIGHT_SCHEDULE, &S::nightScheduleApplied, {0, 3, 1}, "nightScheduleApplied", StrId::STR_NONE_OPT,
           WEB_HIDDEN),
     value(StrId::STR_WARMTH, &S::dayWarmth, {0, 100, 1}, "dayWarmth", StrId::STR_NONE_OPT, WEB_HIDDEN),
+    value(StrId::STR_NIGHT_WARMTH, &S::nightWarmthApplied, {0, 255, 1}, "nightWarmthApplied", StrId::STR_NONE_OPT,
+          WEB_HIDDEN),
 
     // --- Reader ---
     // Built-in font-family entry. Replaced per-call with a registry-aware

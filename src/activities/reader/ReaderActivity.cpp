@@ -26,11 +26,6 @@
 #include "util/PluginEvents.h"
 #include "util/ReadingPace.h"
 
-namespace {
-// Less reading than this in the whole book is browsing, not finishing it.
-constexpr uint64_t MIN_FINISH_SECONDS = 60;
-}  // namespace
-
 ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                                std::string bookPath, const bool allowFastInitialRefresh)
     : Activity(name, renderer, mappedInput), bookPath(std::move(bookPath)) {
@@ -159,7 +154,7 @@ void ReaderActivity::flushReaderSession() {
     const int64_t now = readingSessionLog::clockNow();
     const int64_t dayTs = readerSession.startTime() > 0 ? readerSession.startTime() : now;
     BOOK_STATS.recordSession(bookPath, getBookTitle(), getBookAuthor(), pages, seconds, now, completed,
-                             readerSession.endProgressBp(), readingSessionLog::localDay(dayTs), readerSession.pace());
+                             readerSession.lastProgressBp(), readingSessionLog::localDay(dayTs), readerSession.pace());
   }
 
   if (!readerSession.isEmitWorthy()) {
@@ -339,7 +334,14 @@ void ReaderActivity::loop() {
 
 void ReaderActivity::render(RenderLock&&) {
   if (isAtEndOfBook()) {
-    const bool turnedLastPage = readerSession.forwardTurnPending();
+    // Decided before the menu is published: choosing from it can end this reader during the refresh.
+    bool fromChip = false;
+    const int64_t epoch = readingSessionLog::clockNow(&fromChip);
+    const BookStat* stat = BOOK_STATS.find(bookPath);
+    if (readerSession.reachEnd(millis(), epoch, fromChip, getProgressBasisPoints(), stat ? stat->activeSeconds : 0)) {
+      reachedEnd.store(true, std::memory_order_relaxed);
+      finishedReading.store(true, std::memory_order_release);
+    }
     if (!endOfBookOptions) {
       endOfBookOptions = makeUniqueNoThrow<EndOfBookOptions>(renderer);
       if (!endOfBookOptions) LOG_ERR("READER", "OOM: EndOfBookOptions");
@@ -355,14 +357,6 @@ void ReaderActivity::render(RenderLock&&) {
     renderer.displayBuffer();
     onEndOfBookRendered();
     markPageRendered();
-    bool fromChip = false;
-    const int64_t epoch = readingSessionLog::clockNow(&fromChip);
-    readerSession.onRenderComplete(millis(), epoch, fromChip, getProgressBasisPoints());
-    const BookStat* stat = BOOK_STATS.find(bookPath);
-    if (turnedLastPage && readerSession.activeSeconds() + (stat ? stat->activeSeconds : 0) >= MIN_FINISH_SECONDS) {
-      reachedEnd.store(true, std::memory_order_relaxed);
-      finishedReading.store(true, std::memory_order_release);
-    }
     return;
   }
 

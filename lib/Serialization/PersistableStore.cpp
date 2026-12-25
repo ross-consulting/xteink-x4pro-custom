@@ -61,6 +61,33 @@ class FileReader {
   bool failed = false;
   char buffer[128];
 };
+
+// ArduinoJson's own String writer drops the reserved memory first and then grows in tiny steps.
+class StringAppender {
+ public:
+  explicit StringAppender(String& out) : out(out) {}
+
+  size_t write(const uint8_t c) {
+    if (length == sizeof(buffer) && !flush()) return 0;
+    buffer[length++] = static_cast<char>(c);
+    return 1;
+  }
+  size_t write(const uint8_t* text, const size_t count) {
+    size_t done = 0;
+    while (done < count && write(text[done]) == 1) ++done;
+    return done;
+  }
+  bool flush() {
+    if (length > 0 && !out.concat(buffer, length)) return false;
+    length = 0;
+    return true;
+  }
+
+ private:
+  String& out;
+  size_t length = 0;
+  char buffer[128];
+};
 }  // namespace
 
 ArduinoJson::Allocator* PersistableStoreBase::documentAllocator() {
@@ -95,10 +122,16 @@ PersistableStoreBase::DocRead PersistableStoreBase::streamDocFromFile(const char
 
 bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& doc) {
   Storage.mkdir("/.crosspoint");
+  const size_t size = measureJson(doc);
   String json;
-  serializeJson(doc, json);
-  // String drops text it cannot allocate; a short result must not replace the file.
-  if (json.length() != measureJson(doc)) {
+  bool complete = json.reserve(size);
+  if (complete) {
+    StringAppender out(json);
+    serializeJson(doc, out);
+    complete = out.flush() && json.length() == size;
+  }
+  // A short result must not replace the file.
+  if (!complete) {
     LOG_ERR("PERSIST", "Out of memory writing %s", path);
     return false;
   }

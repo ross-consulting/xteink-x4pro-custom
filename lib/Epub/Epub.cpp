@@ -248,6 +248,12 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
     while (pos < html.size() && found.empty()) {
       const size_t lt = html.find('<', pos);
       if (lt == std::string_view::npos) break;
+      if (html.substr(lt, 4) == "<!--") {
+        const size_t end = html.find("-->", lt + 4);
+        if (end == std::string_view::npos) break;
+        pos = end + 3;
+        continue;
+      }
       size_t gt = std::string_view::npos;
       char inQuote = 0;
       for (size_t k = lt + 1; k < html.size(); ++k) {
@@ -934,7 +940,7 @@ bool Epub::loadSyncMetadata(SyncMetadata& metadata) {
   metadata.author = utf8ComposeNfc(parser.author);
   metadata.isbn = std::move(parser.isbn);
   metadata.asin = std::move(parser.asin);
-  metadata.series = std::move(parser.series);
+  metadata.series = utf8ComposeNfc(parser.series);
   metadata.seriesIndex = parser.seriesIndex;
   return true;
 }

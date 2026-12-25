@@ -1,13 +1,16 @@
 #include "WebDAVHandler.h"
 
+#include <Epub.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
+#include <strings.h>
 
 #include "BookStatsStore.h"
 #include "ClippingStore.h"
 #include "ProtectedPaths.h"
+#include "RecentBooksStore.h"
 #include "util/BookCacheUtils.h"
 #include "util/TaskWatchdog.h"
 
@@ -539,8 +542,9 @@ void WebDAVHandler::handleMove(WebServer& s) {
     return;
   }
 
-  if (dstExists && !removeBookFile(dstPath.c_str())) {
-    s.send(500, "text/plain", "Failed to remove destination");
+  // FAT names are case-insensitive: the destination is the source itself.
+  if (dstExists && strcasecmp(srcPath.c_str(), dstPath.c_str()) == 0) {
+    s.send(409, "text/plain", "Names differ only in case");
     return;
   }
 
@@ -549,16 +553,46 @@ void WebDAVHandler::handleMove(WebServer& s) {
     s.send(500, "text/plain", "Failed to open source");
     return;
   }
+  file.close();
+
+  // Keep the replaced file, with its clippings, until the move succeeded. Its name is no book's.
+  String asidePath = dstPath + ".davold";
+  std::string replacedCache;
+  if (dstExists) {
+    HalFile dst = Storage.open(dstPath.c_str());
+    const bool replaceable = dst && !dst.isDirectory();
+    if (dst) dst.close();
+    // Named before the move: the key holds the file's size and date.
+    if (replaceable && FsHelpers::hasReflowableBookExtension(dstPath.c_str())) {
+      replacedCache = Epub::findCachePath(dstPath.c_str(), "/.crosspoint");
+    }
+    // A file of that name may be the user's, or left by a power cut: never touch it.
+    for (int i = 1; i < 10 && Storage.exists(asidePath.c_str()); ++i) asidePath = dstPath + ".davold" + String(i);
+    if (!replaceable || Storage.exists(asidePath.c_str()) ||
+        !ClippingStore::moveBook(dstPath.c_str(), asidePath.c_str())) {
+      s.send(500, "text/plain", "Failed to remove destination");
+      return;
+    }
+  }
 
   clearBookCache(srcPath.c_str());
-  file.close();
   const bool success = ClippingStore::moveBook(srcPath.c_str(), dstPath.c_str());
 
   if (success) {
+    if (dstExists) {
+      if (!removeBookFile(asidePath.c_str())) LOG_ERR("DAV", "Failed to remove %s", asidePath.c_str());
+      if (!replacedCache.empty() && Storage.exists(replacedCache.c_str())) Storage.removeDir(replacedCache.c_str());
+      clearBookCache(dstPath.c_str());  // XTC caches are named by path alone
+    }
     BOOK_STATS.updatePath(srcPath.c_str(), dstPath.c_str());
-    if (!dstExists) sleepImageChanged(dstPath.c_str());
+    if (dstExists) RECENT_BOOKS.removeByPath(dstPath.c_str());  // that entry was the replaced book
+    RECENT_BOOKS.updatePath(srcPath.c_str(), dstPath.c_str());
+    sleepImageChanged(dstPath.c_str());
     s.send(dstExists ? 204 : 201);
   } else {
+    if (dstExists && !ClippingStore::moveBook(asidePath.c_str(), dstPath.c_str())) {
+      LOG_ERR("DAV", "Failed to restore %s from %s", dstPath.c_str(), asidePath.c_str());
+    }
     s.send(500, "text/plain", "Move failed");
   }
 }

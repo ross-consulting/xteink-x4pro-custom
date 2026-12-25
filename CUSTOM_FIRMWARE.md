@@ -46,6 +46,17 @@ This repository is built directly on top of the following open-source projects, 
 - **One rule for finished:** a book counts as finished when the end screen is reached by turning the last page, after at least a minute of reading in that book. Jumping to the end no longer counts, also for Recents removal and the move to `/Read`. Hold a book in Reading Stats to mark it finished or unfinished. Rebuilding from the session log counts books that reached the last page.
 - **Night schedule:** `Settings > Display > Night Schedule` switches Night Mode, the light warmth, or both at set hours. A manual change holds until the next scheduled switch. Needs the clock to be set.
 
+### 5. Fixes on Top of Upstream
+- **Library index:** authors who share only their first 12 letters ("Christopher ...") keep their own names; Indic, Thai, Lao, Khmer and Myanmar titles sort, group and search properly; a damaged entry is repaired instead of blocking every refresh. The first refresh after an update reads every book again.
+- **Moves:** Recents follows books moved over the web page or WebDAV, and a WebDAV overwrite keeps the old book until the move succeeded.
+- **Power:** an idle Wi-Fi network list no longer blocks auto-sleep, and update result screens no longer keep the CPU busy.
+- **XTC covers:** written to a temporary file first, so a power cut leaves no half cover.
+
+### 6. Speed
+- **Next chapter ready in advance:** while the last five pages of a chapter are read, the next chapter is unpacked and laid out in idle time. Any touch or key interrupts it. Chapters over 1 MB, and every chapter while the Bluetooth page turner is enabled, are laid out at the page turn as before.
+- **Wake:** no 250 ms wait for a USB log, and the sync, catalog and plugin settings load while the first page is drawn.
+- **Compiler:** drawing, fonts, layout and unpacking are built for speed (`scripts/speed_optimize_hot_code.py`); the whole firmware built that way does not fit.
+
 ## Building & Testing Locally
 
 Run from PowerShell on Windows (requires Python 3, WSL with `cmake`, `ninja`, `g++`, `pio`, and `esptool`):
@@ -56,7 +67,7 @@ This regenerates i18n, runs the full GoogleTest/CTest host suite, compiles the `
 
 ## Verification Summary
 
-- **Host test suite:** `1,471 / 1,471` passed (upstream tests plus custom tests in `BookStatsFileTest`, `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, `LibraryTabMaskTest`, and `ReadingDaysTest`).
+- **Host test suite:** `1,517 / 1,517` passed (upstream tests plus custom tests in `BookStatsFileTest`, `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, `LibraryTabMaskTest`, `ReadingDaysTest`, `BlockLineReaderTest`, `RecentBooksStoreTest`, and `XtcCoverTest`).
 - **Firmware build:** `pio run -e x4pro` succeeded (`ESP32-S3`, 16 MB flash, 8 MB PSRAM).
 - **Image validation:** `esptool --chip esp32s3 image-info` confirmed valid ESP32-S3 16 MB DIO image, valid checksum, and valid embedded validation hash (see [artifacts/image-info.txt](artifacts/image-info.txt) and [artifacts/SHA256SUMS](artifacts/SHA256SUMS)).
 - **Hardware flashing:** Back up your SD card and device flash before flashing `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`.

@@ -14,7 +14,12 @@ std::string_view trimAscii(std::string_view sv) {
 }
 }  // namespace
 
-std::string SeriesCatalog::keyFor(const std::string_view series) { return fold(trimAscii(series)); }
+std::string SeriesCatalog::keyFor(const std::string_view series) {
+  const std::string_view trimmed = trimAscii(series);
+  std::string key = fold(trimmed);
+  // A name in a script fold() does not know still names a series.
+  return key.empty() ? std::string(trimmed) : key;
+}
 
 void SeriesCatalog::clear() {
   groups.clear();
@@ -25,8 +30,7 @@ void SeriesCatalog::add(const std::string_view series, const std::optional<float
   const std::string_view trimmed = trimAscii(series);
   if (trimmed.empty()) return;
 
-  const std::string key = fold(trimmed);
-  if (key.empty()) return;
+  const std::string key = keyFor(trimmed);
 
   size_t idx = 0;
   auto it = groupIndex.find(key);

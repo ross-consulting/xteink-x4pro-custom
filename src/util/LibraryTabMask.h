@@ -16,12 +16,14 @@ constexpr uint8_t sanitize(const uint8_t mask) {
   return visible != 0 ? visible : DEFAULT_MASK;
 }
 
-// Series lists nothing without metadata or a sorted index. When it is the only
-// visible tab, Recent joins it so the Library is never a dead end.
+inline constexpr uint8_t SERIES_ONLY = 1u << 3;
+
+constexpr bool seriesOnly(const uint8_t mask) { return sanitize(mask) == SERIES_ONLY; }
+
+// Series lists nothing without metadata, a sorted index or any series. When it
+// is the only visible tab, Recent joins it so the Library is never a dead end.
 constexpr uint8_t usable(const uint8_t mask, const bool seriesAvailable) {
-  constexpr uint8_t SERIES_ONLY = 1u << 3;
-  const uint8_t visible = sanitize(mask);
-  return visible == SERIES_ONLY && !seriesAvailable ? static_cast<uint8_t>(SERIES_ONLY | 1u) : visible;
+  return seriesOnly(mask) && !seriesAvailable ? static_cast<uint8_t>(SERIES_ONLY | 1u) : sanitize(mask);
 }
 
 // Fills ids with the visible tab IDs in fixed Recent/Title/Author/Series order

@@ -45,6 +45,7 @@
 #include "FontInstaller.h"
 #include "OpdsServerStore.h"
 #include "ProtectedPaths.h"
+#include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
 #include "WebDAVHandler.h"
@@ -1273,6 +1274,7 @@ void CrossPointWebServer::handleRename() const {
 
   if (success) {
     BOOK_STATS.updatePath(itemPath.c_str(), newPath.c_str());
+    RECENT_BOOKS.updatePath(itemPath.c_str(), newPath.c_str());
     sleepImageChanged(newPath.c_str());
     LOG_DBG("WEB", "Renamed file: %s -> %s", itemPath.c_str(), newPath.c_str());
     server->send(200, "text/plain", "Renamed successfully");
@@ -1373,6 +1375,7 @@ void CrossPointWebServer::handleMove() const {
 
   if (success) {
     BOOK_STATS.updatePath(itemPath.c_str(), newPath.c_str());
+    RECENT_BOOKS.updatePath(itemPath.c_str(), newPath.c_str());
     sleepImageChanged(newPath.c_str());
     LOG_DBG("WEB", "Moved file: %s -> %s", itemPath.c_str(), newPath.c_str());
     server->send(200, "text/plain", "Moved successfully");

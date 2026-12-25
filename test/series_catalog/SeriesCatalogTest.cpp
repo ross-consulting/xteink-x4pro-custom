@@ -93,4 +93,21 @@ TEST(SeriesCatalog, BreaksEqualRankTiesByOrdinal) {
   EXPECT_EQ(cat.ordinalAt(0, 3), 7u);
 }
 
+TEST(SeriesCatalog, ListsSeriesInScriptsTheFoldDoesNotKnow) {
+  // Tibetan folds to nothing, Hindi does not.
+  SeriesCatalog cat;
+  cat.add("\u0F40\u0F0B", 1.0f, 0);
+  cat.add(" \u0F40\u0F0B ", 2.0f, 1);
+  cat.add("\u0F41\u0F0B", 1.0f, 2);
+  cat.add("\u0939\u0940\u0930\u093E", 1.0f, 3);
+  cat.finish();
+
+  ASSERT_EQ(cat.groupCount(), 3);
+  int books = 0;
+  for (int g = 0; g < cat.groupCount(); g++) books += cat.bookCount(g);
+  EXPECT_EQ(books, 4);
+  EXPECT_EQ(SeriesCatalog::keyFor(" \u0F40\u0F0B "), SeriesCatalog::keyFor("\u0F40\u0F0B"));
+  EXPECT_TRUE(SeriesCatalog::keyFor("  ").empty());
+}
+
 }  // namespace

@@ -267,6 +267,10 @@ void ActivityManager::loop() {
     }
   }
 
+  startRequestedUpdate();
+}
+
+void ActivityManager::startRequestedUpdate() {
   if (requestedUpdate.exchange(false)) {
     // Using direct notification to signal the render task to update
     // Increment counter so multiple rapid calls won't be lost

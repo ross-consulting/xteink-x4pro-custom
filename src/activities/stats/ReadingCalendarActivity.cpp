@@ -198,7 +198,7 @@ void ReadingCalendarActivity::buildScreen(UiScreen& screen) {
     }
     if (twoLines && seconds > 0) {
       char minutes[16];
-      snprintf(minutes, sizeof(minutes), "%um", static_cast<unsigned>(std::max<uint32_t>(1, seconds / 60)));
+      formatDayMinutes(seconds, minutes, sizeof(minutes));
       screen.target().text(fui::Rect{cell.x, static_cast<int16_t>(y + bodyH), cell.width, smallH}, minutes,
                            fui::textStyleWithForeground(center, ink));
     }

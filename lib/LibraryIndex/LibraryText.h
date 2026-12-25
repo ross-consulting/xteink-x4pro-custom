@@ -45,8 +45,9 @@ std::string joinLibraryPath(std::string_view folder, std::string_view name);
 //
 // Maps a handful of Latin letters that have no canonical decomposition,
 // decomposes Latin accents, lowercases ASCII, preserves Unicode letters and
-// numbers, and turns punctuation into a single space. Combining marks are
-// dropped. Apostrophes survive as ASCII '\'' so names and elisions keep their
+// numbers, and turns punctuation into a single space. Combining accents are
+// dropped; Indic and Southeast Asian vowel signs and viramas are kept, since
+// they are part of the word. Apostrophes survive as ASCII '\'' so names and elisions keep their
 // shape.
 std::string fold(std::string_view text);
 
@@ -80,6 +81,10 @@ std::string cleanPersonName(std::string_view author);
 // "Wollstonecraft, Mary" to "alex" and merge every Alex in the library; the byte
 // cut keeps "mary wollsto", still a prefix of the full key.
 std::string authorKey(std::string_view author);
+
+// authorKey() before the cut. Twelve bytes are only four letters in many scripts,
+// so different people can share a cut key.
+std::string fullAuthorKey(std::string_view author);
 
 // Does a book match what has been typed so far?
 //

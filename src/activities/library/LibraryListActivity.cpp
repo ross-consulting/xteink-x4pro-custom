@@ -263,6 +263,7 @@ void LibraryListActivity::openSelectedBook() {
     if (!book) return;
     path = book->path;
   } else {
+    RenderLock lock(*this);  // the render task reads through the same index handle
     if (!index.isOpen()) return;
     const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(selectedEntry())));
     if (ordinal == 0xFFFF) return;
@@ -282,7 +283,10 @@ void LibraryListActivity::openSelectedBook() {
 // hold a file open at a time, and the reader is about to open files of its own.
 void LibraryListActivity::openBookByPath(const std::string& path) {
   app.clearTapFlash();
-  index.close();
+  {
+    RenderLock lock(*this);
+    index.close();
+  }
   onSelectBook(path);
 }
 
@@ -329,6 +333,7 @@ void LibraryListActivity::showRecentBookOptions(const int entry) {
     path = book->path;
     title = book->title;
   } else {
+    RenderLock lock(*this);
     if (!index.isOpen()) return;
     const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
     library::ClixRecord record{};
@@ -401,6 +406,8 @@ void LibraryListActivity::promptRebuildIndex() {
 
 void LibraryListActivity::resetAfterRebuild() {
   // Sort positions, group starts, series catalog, covers, and pinned rows all point into the old order.
+  const std::string seriesKey =
+      openSeries >= 0 ? library::SeriesCatalog::keyFor(catalog.groupName(openSeries)) : std::string();
   catalog.clear();
   catalogLoaded = false;
   openSeries = -1;
@@ -409,7 +416,20 @@ void LibraryListActivity::resetAfterRebuild() {
   coverFailedOnce.clear();
   applyFilter();
   resolvePinned();
-  if (seriesActive()) ensureSeriesLoaded();
+  if (seriesActive() || !seriesKey.empty()) ensureSeriesLoaded();
+  if (!seriesKey.empty()) {
+    // Stay in the open series, or return to the series list when its last book is gone.
+    for (int g = 0; g < catalog.groupCount() && openSeries < 0; g++) {
+      if (library::SeriesCatalog::keyFor(catalog.groupName(g)) == seriesKey) openSeries = g;
+    }
+    if (openSeries >= 0) {
+      seriesListNav.selected = openSeries + 1;
+    } else if (query.empty()) {
+      activeNav() = seriesListNav;
+    }
+  }
+  // The last series may be gone; the active tab stays visible.
+  rebuildVisibleTabs(static_cast<uint8_t>(1u << activeTabIndex));
   auto& nav = activeNav();
   const int count = listCount();
   if (count == 0) {
@@ -421,25 +441,28 @@ void LibraryListActivity::resetAfterRebuild() {
 }
 
 void LibraryListActivity::promptRemoveRecentBook(const std::string& path, const std::string& title) {
-  const bool reopenIndex = index.isOpen();
-  index.close();
+  bool reopenIndex = false;
+  {
+    RenderLock lock(*this);
+    reopenIndex = index.isOpen();
+    index.close();
+  }
   auto confirmation =
       makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_REMOVE_FROM_RECENTS), title);
   if (!confirmation) {
     LOG_ERR("LIB", "OOM: recent removal confirmation");
+    RenderLock lock(*this);
     if (reopenIndex && !index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     return;
   }
 
   startActivityForResult(std::move(confirmation), [this, path, reopenIndex](const ActivityResult& result) {
     swallowHeldReleases();
+    RenderLock lock(*this);
     if (reopenIndex && !index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     if (!result.isCancelled && RECENT_BOOKS.removeByPath(path)) {
-      {
-        RenderLock lock(*this);
-        clearCoverSlots();
-        resolvePinned();
-      }
+      clearCoverSlots();
+      resolvePinned();
       closeRouting();
       auto& nav = activeNav();
       const int count = listCount();
@@ -454,29 +477,36 @@ void LibraryListActivity::promptRemoveRecentBook(const std::string& path, const 
 }
 
 void LibraryListActivity::promptDeleteBook(const int entry) {
-  if (!index.isOpen() || entry < 0 || entry >= bookRowCount()) return;
-  const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
-  if (ordinal == 0xFFFF) return;
-
   std::string path;
-  library::ClixRecord record{};
-  if (!index.readRecord(ordinal, record) || !index.readPath(record, path)) {
-    LOG_ERR("LIB", "cannot resolve path for row %d", entry);
-    return;
-  }
   std::string title;
-  std::string author;
-  rowTextFor(entry, title, author);
+  {
+    RenderLock lock(*this);
+    if (!index.isOpen() || entry < 0 || entry >= bookRowCount()) return;
+    const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+    if (ordinal == 0xFFFF) return;
+
+    library::ClixRecord record{};
+    if (!index.readRecord(ordinal, record) || !index.readPath(record, path)) {
+      LOG_ERR("LIB", "cannot resolve path for row %d", entry);
+      return;
+    }
+    std::string author;
+    rowTextFor(entry, title, author);
+  }
   promptDeleteBookByPath(path, title);
 }
 
 void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const std::string& title) {
   // The dialog and the delete both want the card; reopen when we resume.
-  index.close();
+  {
+    RenderLock lock(*this);
+    index.close();
+  }
   auto confirmation =
       makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM), title);
   if (!confirmation) {
     LOG_ERR("LIB", "OOM: delete confirmation");
+    RenderLock lock(*this);
     if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     return;
   }
@@ -522,18 +552,18 @@ void LibraryListActivity::openSearch() {
   startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
     swallowHeldReleases();
     if (result.isCancelled) return;
-    query = std::get<KeyboardResult>(result.data).text;
-    applyFilter();
-    auto& nav = activeNav();
-    if (!query.empty() && filteredCount == 0 && !degraded) {
-      // Up from the tab bar reopens Search even with no results.
-      nav.selected = 0;
-    } else {
-      // A non-empty result belongs to the list: land on
-      // its first surviving row, not on the strip.
-      nav.selected = 1;
+    {
+      RenderLock lock(*this);
+      query = std::get<KeyboardResult>(result.data).text;
+      applyFilter();
+      if (seriesActive()) ensureSeriesLoaded();
+      // A non-empty result belongs to the list: land on its first surviving
+      // row, not on the strip. Without results, Up from the tab bar reopens
+      // Search. A degraded list has no tab bar.
+      auto& nav = activeNav();
+      nav.selected = listCount() > 0 || degraded ? 1 : 0;
+      nav.top = 0;
     }
-    nav.top = 0;
     requestUpdate();
   });
 }
@@ -588,12 +618,14 @@ void LibraryListActivity::ensureSeriesLoaded() {
   std::string series;
   std::optional<float> rank;
   library::ClixRecord record{};
+  index.setBuffered(true);
   for (uint16_t ord = 0; ord < total; ++ord) {
     if ((ord & 0x3Fu) == 0) delay(1);
     if (!index.readRecord(ord, record)) continue;
     if (!index.readSeries(record, series, rank) || series.empty()) continue;
     catalog.add(series, rank, ord);
   }
+  index.setBuffered(false);
   catalog.finish();
 }
 
@@ -683,8 +715,13 @@ bool LibraryListActivity::tabBarCompactText() const {
 }
 
 void LibraryListActivity::rebuildVisibleTabs(const uint8_t extraMask) {
-  const uint8_t mask = library_tabs::usable(static_cast<uint8_t>(SETTINGS.libraryVisibleTabs | extraMask),
-                                            SETTINGS.libraryUseMetadata != 0 && !degraded && index.isOpen());
+  const auto wanted = static_cast<uint8_t>(SETTINGS.libraryVisibleTabs | extraMask);
+  bool seriesAvailable = SETTINGS.libraryUseMetadata != 0 && !degraded && index.isOpen();
+  if (seriesAvailable && library_tabs::seriesOnly(wanted)) {
+    ensureSeriesLoaded();
+    seriesAvailable = catalog.groupCount() > 0;
+  }
+  const uint8_t mask = library_tabs::usable(wanted, seriesAvailable);
   visibleTabCount = static_cast<uint8_t>(library_tabs::visibleIds(mask, visibleTabIds));
 }
 
@@ -835,31 +872,39 @@ int LibraryListActivity::groupForBook(const int bookEntry) const {
 }
 
 bool LibraryListActivity::collapseGroups(const int bookEntry) {
-  if (!groupable() || !buildGroupStarts()) return false;
-  expandedNav = activeNav();
-  groupsCollapsed = true;
-  auto& nav = activeNav();
-  nav.reset(groupForBook(bookEntry) + 1);
+  {
+    RenderLock lock(*this);
+    if (!groupable() || !buildGroupStarts()) return false;
+    expandedNav = activeNav();
+    groupsCollapsed = true;
+    activeNav().reset(groupForBook(bookEntry) + 1);
+  }
   requestUpdate();
   return true;
 }
 
 void LibraryListActivity::expandGroup(const int groupEntry) {
   if (!groupsCollapsed || groupEntry < 0 || groupEntry >= groupCount) return;
-  const int bookEntry = groupStarts[groupEntry];
-  groupsCollapsed = false;
-  activeNav() = expandedNav;
-  auto& nav = activeNav();
-  nav.selected = bookEntry + 1;
-  nav.top = bookEntry;
-  nav.followOnBuild = true;
+  {
+    RenderLock lock(*this);
+    const int bookEntry = groupStarts[groupEntry];
+    groupsCollapsed = false;
+    activeNav() = expandedNav;
+    auto& nav = activeNav();
+    nav.selected = bookEntry + 1;
+    nav.top = bookEntry;
+    nav.followOnBuild = true;
+  }
   requestUpdate();
 }
 
 void LibraryListActivity::restoreExpandedList() {
   if (!groupsCollapsed) return;
-  groupsCollapsed = false;
-  activeNav() = expandedNav;
+  {
+    RenderLock lock(*this);
+    groupsCollapsed = false;
+    activeNav() = expandedNav;
+  }
   requestUpdate();
 }
 
@@ -1033,13 +1078,17 @@ bool LibraryListActivity::handleCustomInput() {
 
   if (coverViewActive() && listCount() > 0) {
     const auto swipe = mappedInput.wasSwipe();
-    if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Left) {
-      gridPageDelta.fetch_add(1);
-      requestUpdate();
-      return true;
-    }
-    if (swipe == MappedInputManager::SwipeDir::Down || swipe == MappedInputManager::SwipeDir::Right) {
-      gridPageDelta.fetch_sub(1);
+    int step = 0;
+    if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Left) step = 1;
+    if (swipe == MappedInputManager::SwipeDir::Down || swipe == MappedInputManager::SwipeDir::Right) step = -1;
+    if (step != 0) {
+      // At either end there is nothing to repaint. The page is only known while no render is changing it.
+      RenderLock lock(RenderLock::Mode::Try);
+      if (lock.ownsLock()) {
+        const int page = activeNav().top / gridPageItems + gridPageDelta.load() + step;
+        if (page < 0 || page > (listCount() - 1) / gridPageItems) return true;
+      }
+      gridPageDelta.fetch_add(step);
       requestUpdate();
       return true;
     }
@@ -1114,20 +1163,21 @@ void LibraryListActivity::navigateButtons() {
   // A held button steps tabs while the strip has focus (the base behaviour
   // Settings keeps) and page-jumps once the selection is down in the rows,
   // where fast travel through a long shelf is what a hold means.
-  buttonNavigator.onNextContinuous([this, count] {
+  const int pageRows = coverViewActive() ? gridPageItems : activeNav().pageRows();
+  buttonNavigator.onNextContinuous([this, count, pageRows] {
     if (navigationStartedOnTabs) {
       activeNav().selected = 0;
       stepTab(1);
     } else if (count > 0) {
-      moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
+      moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, pageRows) + 1);
     }
   });
-  buttonNavigator.onPreviousContinuous([this, count] {
+  buttonNavigator.onPreviousContinuous([this, count, pageRows] {
     if (navigationStartedOnTabs) {
       activeNav().selected = 0;
       stepTab(-1);
     } else if (count > 0) {
-      moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
+      moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, pageRows) + 1);
     }
   });
 }
@@ -1466,6 +1516,8 @@ void LibraryListActivity::buildGrid(UiScreen& screen) {
 
     const int entry = top + static_cast<int>(i);
     if (slot.entryIndex == entry && slot.state != CoverSlot::State::Empty) {
+      // pumpCovers() stops asking while the grid is hidden.
+      if (slot.state == CoverSlot::State::Pending) coversPending.store(true);
       continue;
     }
 
@@ -1589,7 +1641,7 @@ void LibraryListActivity::pumpCovers() {
   }
   if (coversArrived) {
     coversArrived = false;
-    requestUpdate();
+    if (coverViewActive()) requestUpdate();
   }
 }
 

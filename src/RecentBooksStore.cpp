@@ -5,6 +5,8 @@
 
 #include <algorithm>
 
+#include "util/BookThumb.h"
+
 void RecentBooksStore::toJson(JsonDocument& doc) const {
   JsonArray arr = doc["books"].to<JsonArray>();
   for (const auto& book : recentBooks) {
@@ -90,16 +92,32 @@ bool RecentBooksStore::removeByPath(const std::string& path) {
 
 void RecentBooksStore::updatePath(const std::string& oldPath, const std::string& newPath,
                                   const std::string& oldCachePath, const std::string& newCachePath) {
-  auto it = std::find_if(recentBooks.begin(), recentBooks.end(),
-                         [&](const RecentBook& book) { return book.path == oldPath; });
-  if (it == recentBooks.end()) {
-    return;
+  if (oldPath.empty() || newPath.empty() || oldPath == newPath) return;
+  bool changed = false;
+  for (size_t i = 0; i < recentBooks.size(); ++i) {
+    const std::string& path = recentBooks[i].path;
+    const bool inside = path.size() > oldPath.size() && path[oldPath.size()] == '/';
+    if (path.compare(0, oldPath.size(), oldPath) != 0 || (path.size() != oldPath.size() && !inside)) continue;
+
+    const std::string moved = newPath + path.substr(oldPath.size());
+    // The move replaced a book that is listed too.
+    const auto replaced = std::find_if(recentBooks.begin(), recentBooks.end(),
+                                       [&](const RecentBook& other) { return other.path == moved; });
+    if (replaced != recentBooks.end()) {
+      if (static_cast<size_t>(replaced - recentBooks.begin()) < i) --i;
+      recentBooks.erase(replaced);
+    }
+
+    RecentBook& book = recentBooks[i];
+    book.path = moved;
+    if (!book.coverBmpPath.empty()) {
+      book.coverBmpPath = !oldCachePath.empty() && book.coverBmpPath.rfind(oldCachePath, 0) == 0
+                              ? newCachePath + book.coverBmpPath.substr(oldCachePath.size())
+                              : bookthumb::pathPattern(moved);
+    }
+    changed = true;
   }
-  it->path = newPath;
-  if (!oldCachePath.empty() && !it->coverBmpPath.empty() && it->coverBmpPath.rfind(oldCachePath, 0) == 0) {
-    it->coverBmpPath = newCachePath + it->coverBmpPath.substr(oldCachePath.size());
-  }
-  saveToFile();
+  if (changed && !saveToFile()) LOG_ERR("RBS", "Failed to save moved recent books");
 }
 
 bool RecentBooksStore::isMissing(const RecentBook& book) { return !Storage.exists(book.path.c_str()); }

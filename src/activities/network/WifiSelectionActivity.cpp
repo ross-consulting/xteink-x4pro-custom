@@ -16,6 +16,7 @@
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "sync/ReadingSessionLog.h"
 #include "util/PluginEvents.h"
 
 namespace fui = freeink::ui;
@@ -502,9 +503,11 @@ void WifiSelectionActivity::checkConnectionStatus() {
 
     // Sync RTC from NTP on the first successful WiFi connection only. The DS3231
     // drifts ~2 ppm so one sync is enough; users can force a re-sync from
-    // Settings > System > Clock > Sync clock now.
-    if (halClock.isAvailable() && !SETTINGS.clockHasBeenSynced) {
-      if (halClock.syncFromNTP()) {
+    // Settings > System > Clock > Sync clock now. A chip that lost its time is set again.
+    bool chipPlausible = false;
+    readingSessionLog::clockNow(&chipPlausible);
+    if (halClock.isAvailable() && (!SETTINGS.clockHasBeenSynced || !chipPlausible)) {
+      if (halClock.syncFromNTP() && !SETTINGS.clockHasBeenSynced) {
         SETTINGS.clockHasBeenSynced = 1;
         SETTINGS.saveToFile();
       }

@@ -248,6 +248,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // manual change holds until the next scheduled one.
   uint8_t nightScheduleApplied = 0;
   uint8_t dayWarmth = 50;
+  // The nightWarmth last put on the light, to notice an edit during the night. 255 = none yet.
+  uint8_t nightWarmthApplied = 255;
   // Sleep screen cover mode settings
   uint8_t sleepScreenCoverMode = FIT;
   // Sleep screen cover filter

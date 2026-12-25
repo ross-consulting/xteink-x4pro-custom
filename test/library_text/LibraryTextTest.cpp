@@ -147,6 +147,27 @@ TEST(LibraryFold, GroupInitialUsesUnicodeLettersAndBucketsNumbers) {
   EXPECT_EQ(library::foldedGroupInitial(fold("!!!")), 0u);
 }
 
+TEST(LibraryFold, KeepsIndicAndSoutheastAsianWordsWhole) {
+  for (const char* word : {
+           "\u0939\u093F\u0902\u0926\u0940",        // Hindi
+           "\u09AC\u09BE\u0982\u09B2\u09BE",        // Bengali
+           "\u0BA4\u0BAE\u0BBF\u0BB4\u0BCD",        // Tamil
+           "\u0D2E\u0D32\u0D2F\u0D3E\u0D33\u0D02",  // Malayalam
+           "\u0DC3\u0DD2\u0D82\u0DC4\u0DBD",        // Sinhala
+           "\u0E40\u0E25\u0E48\u0E21",              // Thai
+       }) {
+    EXPECT_EQ(fold(word), word);
+    EXPECT_NE(library::foldedGroupInitial(fold(word)), 0u) << word;
+  }
+  // Vowel sign and virama are all that differs.
+  EXPECT_NE(fold("\u0915\u093F"), fold("\u0915\u0940"));
+  EXPECT_NE(fold("\u0915\u094D"), fold("\u0915"));
+  // A danda is punctuation; digits belong to the number group.
+  EXPECT_EQ(fold("\u0930\u093E\u092E\u0964"), "\u0930\u093E\u092E");
+  EXPECT_EQ(fold("\u09E7\u09E8"), "\u09E7\u09E8");
+  EXPECT_EQ(library::foldedGroupInitial(fold("\u0E51")), 0u);
+}
+
 TEST(LibraryFold, LeadingWordsArePreservedForSortingAndSearch) {
   for (const auto& [title, expected] : {
            std::pair{"The Iliad", "the iliad"},

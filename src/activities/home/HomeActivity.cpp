@@ -111,17 +111,18 @@ void HomeActivity::fillCoverGridFromLibrary() {
   }
 }
 
-// Books whose cover could not be made this boot; not tried again on every
-// return to Home.
-static std::vector<std::string> gridCoverFailures;
+// Books without a cover this boot; not made again on every return to Home.
+static std::vector<std::string> gridCoverMissing;
+// Failed once, maybe for lack of memory: tried once more, then counted as missing.
+static std::vector<std::string> gridCoverFailedOnce;
 
-static bool gridCoverFailed(const std::string& path) {
-  return std::find(gridCoverFailures.begin(), gridCoverFailures.end(), path) != gridCoverFailures.end();
+static bool listsPath(const std::vector<std::string>& paths, const std::string& path) {
+  return std::find(paths.begin(), paths.end(), path) != paths.end();
 }
 
 void HomeActivity::resolveGridCoverPaths() {
   for (auto& book : recentBooks) {
-    if (gridCoverFailed(book.path)) {
+    if (listsPath(gridCoverMissing, book.path)) {
       book.coverBmpPath.clear();
       continue;
     }
@@ -147,29 +148,30 @@ void HomeActivity::resolveGridCoverPaths() {
 }
 
 void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect) {
-  if (gridCoverFailed(book.path)) {
-    book.coverBmpPath.clear();
-    return;
-  }
-  if (!book.coverBmpPath.empty() && bookthumb::isReady(book.coverBmpPath, height)) return;
+  if (book.coverBmpPath.empty()) book.coverBmpPath = bookthumb::pathPattern(book.path);
+  if (book.coverBmpPath.empty()) return;
+  // The Library may have made it since, so a finished cover counts first.
+  const auto state = bookthumb::probe(book.coverBmpPath, height);
+  if (state == bookthumb::Probe::Ready) return;
 
-  const std::string pattern = book.coverBmpPath.empty() ? bookthumb::pathPattern(book.path) : book.coverBmpPath;
-  if (pattern.empty()) {
-    gridCoverFailures.push_back(book.path);
+  const bool known = listsPath(gridCoverMissing, book.path);
+  if (known || state == bookthumb::Probe::NoCover ||
+      (Txt::isTxtOrMd(book.path) && Txt::findCompanionCoverImage(book.path).empty())) {
+    if (!known) gridCoverMissing.push_back(book.path);
     book.coverBmpPath.clear();
     return;
   }
-  book.coverBmpPath = pattern;
-  if (bookthumb::isReady(pattern, height)) return;
 
   if (!showingLoading) {
     showingLoading = true;
     popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
     GUI.fillPopupProgress(renderer, popupRect, 0);
   }
-  if (bookthumb::generate(book.path, height) == bookthumb::Result::Ready) return;
+  const auto result = bookthumb::generate(book.path, height);
+  if (result == bookthumb::Result::Ready) return;
 
-  gridCoverFailures.push_back(book.path);
+  const bool retry = result == bookthumb::Result::Failed && !listsPath(gridCoverFailedOnce, book.path);
+  (retry ? gridCoverFailedOnce : gridCoverMissing).push_back(book.path);
   book.coverBmpPath.clear();
 }
 

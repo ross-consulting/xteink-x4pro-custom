@@ -68,6 +68,7 @@ void FrontlightPanelActivity::onEnter() {
   warmth = Frontlight.warmth();
   lightOn = Frontlight.isOn();
   lightOnChanged = false;
+  warmthChanged = false;
 
   // Seed the touch tile's restore mode from the live setting, so toggling off
   // and back on within this session returns to the mode the user had.
@@ -88,18 +89,15 @@ void FrontlightPanelActivity::onEnter() {
 
 void FrontlightPanelActivity::persistLightSettings() {
   if (!Frontlight.present()) return;
-  // The night schedule can change it while the panel is open.
-  warmth = Frontlight.warmth();
-  // brightness/warmth are always restored unconditionally on boot (see
-  // main.cpp), so they never diverge from SETTINGS at onEnter() — comparing
+  // Brightness is always restored unconditionally on boot (see
+  // main.cpp), so it never diverges from SETTINGS at onEnter() — comparing
   // against SETTINGS here only fires on a genuine user change. lightOn has
   // no such guarantee (see lightOnChanged's declaration), so it's gated on
   // the user actually having touched it this session instead.
-  const bool changed = SETTINGS.frontlightBrightness != brightness || SETTINGS.frontlightWarmth != warmth ||
+  const bool changed = SETTINGS.frontlightBrightness != brightness || warmthChanged ||
                        (lightOnChanged && SETTINGS.frontlightOn != (lightOn ? 1 : 0));
   if (changed) {
     SETTINGS.frontlightBrightness = brightness;
-    SETTINGS.frontlightWarmth = warmth;
     if (lightOnChanged) SETTINGS.frontlightOn = lightOn ? 1 : 0;
     SETTINGS.saveToFile();
   }
@@ -125,8 +123,7 @@ void FrontlightPanelActivity::onBrightnessEvent(const fui::ActionEvent& event, v
 void FrontlightPanelActivity::onWarmthEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<FrontlightPanelActivity*>(user);
   if (event.dragPermille < 0) return;
-  self->warmth = percentFromPermille(event.dragPermille);
-  Frontlight.setWarmth(self->warmth);
+  self->setWarmth(percentFromPermille(event.dragPermille));
 }
 
 void FrontlightPanelActivity::onToggleEvent(const fui::ActionEvent&, void* user) {
@@ -217,9 +214,15 @@ void FrontlightPanelActivity::adjustWarmth(const int delta) {
   if (next < 0) next = 0;
   if (next > 100) next = 100;
   if (next == warmth) return;
-  warmth = static_cast<uint8_t>(next);
-  Frontlight.setWarmth(warmth);
+  setWarmth(static_cast<uint8_t>(next));
   requestUpdate();
+}
+
+void FrontlightPanelActivity::setWarmth(const uint8_t percent) {
+  warmth = percent;
+  warmthChanged = true;
+  SETTINGS.frontlightWarmth = percent;
+  Frontlight.setWarmth(percent);
 }
 
 void FrontlightPanelActivity::toggleLight() {
@@ -237,6 +240,11 @@ bool FrontlightPanelActivity::handleHomeGesture() {
 }
 
 void FrontlightPanelActivity::loop() {
+  // The night schedule changed it under the open panel.
+  if (Frontlight.present() && warmth != Frontlight.warmth()) {
+    warmth = Frontlight.warmth();
+    requestUpdate();
+  }
   const auto touch = routeTouch(mappedInput, false, /*routeHeld=*/true);
   if (touch.routed) {
     if (app.invalidated()) requestUpdate();

@@ -83,12 +83,17 @@ std::string fileNumbers(const StagedEntry& entry) {
   return out;
 }
 
+bool sameSeriesName(const StagedEntry& a, const StagedEntry& b) {
+  const std::string_view nameA(a.series, a.seriesLen);
+  const std::string_view nameB(b.series, b.seriesLen);
+  const std::string foldedA = fold(nameA);
+  // Names that fold to nothing say nothing about each other; compare them as written.
+  return foldedA == fold(nameB) && (!foldedA.empty() || nameA == nameB);
+}
+
 // For two books with equal title and author. Listing one book twice is harmless, hiding a book is not.
 bool mayBeSameVolume(const StagedEntry& a, const StagedEntry& b) {
-  if (a.seriesLen > 0 && b.seriesLen > 0 &&
-      fold(std::string_view(a.series, a.seriesLen)) != fold(std::string_view(b.series, b.seriesLen))) {
-    return false;
-  }
+  if (a.seriesLen > 0 && b.seriesLen > 0 && !sameSeriesName(a, b)) return false;
   if (a.hasSeriesRank && b.hasSeriesRank) return a.seriesRank == b.seriesRank;
   const std::string numbersA = fileNumbers(a);
   const std::string numbersB = fileNumbers(b);
@@ -374,38 +379,40 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
   bool reuseMetadata = false;
   ClixRecord priorRecord{};
   if (priorIndex >= 0) {
-    if (!st.previous->readRecord(priorOrdinal(st.prior[priorIndex]), priorRecord)) {
+    const bool recordRead = st.previous->readRecord(priorOrdinal(st.prior[priorIndex]), priorRecord);
+    if (!recordRead && st.previous->ioFailed()) {
       st.failed = true;
       return false;
     }
     reuseMetadata =
-        st.prior[priorIndex].fileSize == fileSize && modificationTime != 0 &&
+        recordRead && st.prior[priorIndex].fileSize == fileSize && modificationTime != 0 &&
         priorRecord.modificationTime == modificationTime && st.previous->header().foldVersion == CLIX_FOLD_VERSION &&
         st.previous->header().metadataEnabled == st.readMetadata && priorRecord.metadataStatus == expectedStatus;
   }
 
   if (reuseMetadata) {
-    if (!st.previous->readSourceAuthor(priorRecord, author)) {
+    st.previous->prefetchNames(priorRecord);
+    const bool readable = st.previous->readSourceAuthor(priorRecord, author) &&
+                          st.previous->readSeries(priorRecord, series, seriesRank);
+    const bool hasBookTitle = readable && st.previous->readTitle(priorRecord, title);
+    if (st.previous->ioFailed()) {
       st.failed = true;
       return false;
     }
-    if (!st.previous->readSeries(priorRecord, series, seriesRank)) {
-      st.failed = true;
-      return false;
-    }
-    const bool hasBookTitle = st.previous->readTitle(priorRecord, title);
-    if (!hasBookTitle && st.previous->ioFailed()) {
-      st.failed = true;
-      return false;
-    }
-    entry.record = priorRecord;
-    authorFromBook = !author.empty();
-    if (hasBookTitle) {
-      titleFromBook = true;
+    if (!hasBookTitle) title = stemOf(name);
+    if (readable) {
+      entry.record = priorRecord;
+      authorFromBook = !author.empty();
+      titleFromBook = hasBookTitle;
+      st.stats->metadataReused++;
     } else {
-      title = stemOf(name);
+      // Damaged entry: read the book again, or every later rebuild would fail on it.
+      LOG_ERR("LIBIDX", "damaged index entry; re-reading %s", fullPath.c_str());
+      author.clear();
+      series.clear();
+      seriesRank.reset();
+      reuseMetadata = false;
     }
-    st.stats->metadataReused++;
   }
 
   // Prefer the reader's existing cache. For an unopened book, loadMetadata()
@@ -872,12 +879,13 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
             if (sp.len == want && memcmp(sp.text, buf, want) == 0) {
               sp.count++;
               merged = true;
+              canonicalFrom[ord] = sp.ordinal;
               break;
             }
           }
           // A hard cap so a card full of near-identical spellings cannot grow this
-          // without bound. Sixteen is far past anything real; beyond it the vote
-          // simply decides among the first sixteen.
+          // without bound. Sixteen is far past anything real; a spelling
+          // beyond it is shown as written.
           if (!merged && spellingCount < MAX_AUTHOR_SPELLINGS) {
             SpellingSlot& sp = spellingScratch[spellingCount++];
             memcpy(sp.text, buf, want);
@@ -887,25 +895,42 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
           }
         }
 
-        uint16_t bestOrdinal = authorSort[runStart].ordinal;
-        int bestScore = -1;
-        size_t bestLen = 0;
-        const char* bestText = nullptr;
-        for (uint8_t i = 0; i < spellingCount; i++) {
-          const SpellingSlot& sp = spellingScratch[i];
-          const bool better = sp.count > bestScore || (sp.count == bestScore && sp.len < bestLen) ||
-                              (sp.count == bestScore && sp.len == bestLen &&
-                               (bestText == nullptr || memcmp(sp.text, bestText, sp.len) < 0));
-          if (better) {
-            bestScore = sp.count;
-            bestLen = sp.len;
-            bestText = sp.text;
-            bestOrdinal = sp.ordinal;
+        // The cut key can mix several people ("Christopher ..."), so only spellings with the same full key merge.
+        const auto bestSpelling = [&](const uint8_t slot) {
+          const std::string fullKey =
+              fullAuthorKey(std::string_view(spellingScratch[slot].text, spellingScratch[slot].len));
+          uint16_t bestOrdinal = spellingScratch[slot].ordinal;
+          int bestScore = -1;
+          size_t bestLen = 0;
+          const char* bestText = nullptr;
+          for (uint8_t i = 0; i < spellingCount; i++) {
+            const SpellingSlot& sp = spellingScratch[i];
+            if (fullAuthorKey(std::string_view(sp.text, sp.len)) != fullKey) continue;
+            const bool better = sp.count > bestScore || (sp.count == bestScore && sp.len < bestLen) ||
+                                (sp.count == bestScore && sp.len == bestLen &&
+                                 (bestText == nullptr || memcmp(sp.text, bestText, sp.len) < 0));
+            if (better) {
+              bestScore = sp.count;
+              bestLen = sp.len;
+              bestText = sp.text;
+              bestOrdinal = sp.ordinal;
+            }
           }
-        }
-        for (uint16_t a = runStart; a < runEnd; a++) {
-          serviceBuilder(serviceUnits);
-          canonicalFrom[authorSort[a].ordinal] = bestOrdinal;
+          return bestOrdinal;
+        };
+        // With one spelling every book already points at its first copy.
+        if (spellingCount > 1) {
+          uint16_t winners[MAX_AUTHOR_SPELLINGS];
+          for (uint8_t i = 0; i < spellingCount; i++) winners[i] = bestSpelling(i);
+          for (uint16_t a = runStart; a < runEnd; a++) {
+            serviceBuilder(serviceUnits);
+            uint16_t& from = canonicalFrom[authorSort[a].ordinal];
+            for (uint8_t i = 0; i < spellingCount; i++) {
+              if (from != spellingScratch[i].ordinal) continue;
+              from = winners[i];
+              break;
+            }
+          }
         }
       }
       runStart = runEnd;
@@ -924,25 +949,24 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
   // raw one is what keeps a group whole: all of a group's books resolve to the
   // same string, so they cannot split across two places.
   if (!ioFailed && authorSort && canonicalFrom && n > 1) {
-    for (uint16_t i = 0; i < n; i++) {
-      serviceBuilder(serviceUnits);
+    std::string shownAuthor;
+    const auto readShownAuthor = [&](const uint16_t i) {
       // canonicalFrom holds TITLE-order positions, and the staging file is keyed
       // by walk order — order[] is the map between them. Reading staging with the
       // title position directly fetches an unrelated book, which is what split
       // John Scalzi into two groups and left the shelf in no order at all.
       const uint16_t src = order[canonicalFrom[i]];
+      const uint64_t offset = static_cast<uint64_t>(src) * STAGE_STRIDE;
       uint8_t authorLen = 0;
-      char author[STAGE_AUTHOR_BYTES] = {};
-      if (!readStageAt(static_cast<uint64_t>(src) * STAGE_STRIDE + offsetof(StagedEntry, authorLen), &authorLen,
-                       sizeof(authorLen)))
-        break;
-      if (authorLen > 0) {
-        if (!readStageAt(static_cast<uint64_t>(src) * STAGE_STRIDE + offsetof(StagedEntry, author), author,
-                         std::min<size_t>(authorLen, sizeof(author))))
-          break;
-      }
-
-      const std::string key = authorLen == 0 ? std::string() : surnameKey(std::string_view(author, authorLen));
+      if (!readStageAt(offset + offsetof(StagedEntry, authorLen), &authorLen, sizeof(authorLen))) return false;
+      shownAuthor.resize(std::min<size_t>(authorLen, STAGE_AUTHOR_BYTES));
+      return shownAuthor.empty() ||
+             readStageAt(offset + offsetof(StagedEntry, author), shownAuthor.data(), shownAuthor.size());
+    };
+    for (uint16_t i = 0; i < n; i++) {
+      serviceBuilder(serviceUnits);
+      if (!readShownAuthor(i)) break;
+      const std::string key = surnameKey(shownAuthor);
       if (key.empty()) {
         // 0xFF outranks every folded byte, so unknown authors stay at the end.
         memset(authorSort[i].key, 0xFF, sizeof(authorSort[i].key));
@@ -956,6 +980,37 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
       delay(1);
       std::sort(authorSort.get(), authorSort.get() + n, sortKeyLess);
       delay(1);
+    }
+
+    // Different authors can share the cut surname key. Sort such a run again by the rest
+    // of the key and the exact name, or one author's books would be split by another's.
+    uint16_t runStart = 0;
+    while (!ioFailed && runStart < n) {
+      const SortKey& head = authorSort[runStart];
+      const bool unknownRun = static_cast<unsigned char>(head.key[0]) == 0xFF;
+      bool severalAuthors = false;
+      uint16_t runEnd = runStart + 1;
+      while (runEnd < n && memcmp(authorSort[runEnd].key, head.key, sizeof(head.key)) == 0) {
+        severalAuthors |= canonicalFrom[authorSort[runEnd].ordinal] != canonicalFrom[head.ordinal];
+        runEnd++;
+      }
+      if (severalAuthors && !unknownRun) {
+        for (uint16_t a = runStart; a < runEnd; a++) {
+          serviceBuilder(serviceUnits);
+          if (!readShownAuthor(authorSort[a].ordinal)) break;
+          SortKey& slot = authorSort[a];
+          const std::string key = surnameKey(shownAuthor);
+          memset(slot.key, 0, sizeof(slot.key));
+          const uint32_t nameHash = fnv1a::hash(shownAuthor.data(), shownAuthor.size());
+          constexpr size_t REST_BYTES = sizeof(slot.key) - sizeof(nameHash);
+          if (key.size() > sizeof(slot.key)) {
+            memcpy(slot.key, key.data() + sizeof(slot.key), std::min(key.size() - sizeof(slot.key), REST_BYTES));
+          }
+          memcpy(slot.key + REST_BYTES, &nameHash, sizeof(nameHash));
+        }
+        if (!ioFailed) std::sort(authorSort.get() + runStart, authorSort.get() + runEnd, sortKeyLess);
+      }
+      runStart = runEnd;
     }
   }
 
@@ -1223,31 +1278,48 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   // the rebuild so the previous index remains untouched.
   std::unique_ptr<PriorEntry[]> priorList;
   uint16_t priorCount = 0;
+  bool priorDamaged = false;
   uint16_t nextFirstSeen = 0;
   LibraryIndexFile previous;
   if (Storage.exists(INDEX_PATH)) {
     if (previous.openForReconciliation(INDEX_PATH)) {
       nextFirstSeen = previous.header().nextFirstSeen;
-      priorCount = previous.bookCount();
-      priorList = makeUniqueNoThrow<PriorEntry[]>(priorCount == 0 ? 1 : priorCount);
+      const uint16_t recordCount = previous.bookCount();
+      priorList = makeUniqueNoThrow<PriorEntry[]>(recordCount == 0 ? 1 : recordCount);
       if (!priorList) {
         LOG_ERR("LIBIDX", "prior index array alloc failed");
         return false;
       }
 
-      for (uint16_t i = 0; i < priorCount; i++) {
+      const uint32_t nameLen = previous.header().nameLen;
+      previous.setBuffered(true);
+      for (uint16_t i = 0; i < recordCount; i++) {
         serviceBuilder(serviceUnits);
         ClixRecord r{};
         uint64_t pathHash = 0;
-        if (!previous.readRecord(i, r) || !previous.readPathHash(r, pathHash)) {
+        // Every book has a name and a path hash. A record without them is damaged: its book counts as new.
+        // Damage elsewhere keeps the arrival number; stageRecord() then reads the book again.
+        (void)previous.readRecord(i, r);
+        const bool usable = !previous.ioFailed() && r.nameLen > 0 && r.nameOff <= nameLen &&
+                            sizeof(pathHash) <= nameLen - r.nameOff && previous.readPathHash(r, pathHash);
+        if (previous.ioFailed()) {
           LOG_ERR("LIBIDX", "prior index read failed at record %u", static_cast<unsigned>(i));
           return false;
         }
-        priorList[i].pathHash = pathHash;
-        priorList[i].fileSize = r.fileSize;
-        priorList[i].firstSeen = r.firstSeen;
-        priorList[i].ordinalAndMatched = i;
+        if (!usable) {
+          LOG_ERR("LIBIDX", "damaged index record %u ignored", static_cast<unsigned>(i));
+          priorDamaged = true;
+          continue;
+        }
+        PriorEntry& prior = priorList[priorCount++];
+        prior.pathHash = pathHash;
+        prior.fileSize = r.fileSize;
+        prior.firstSeen = r.firstSeen;
+        prior.ordinalAndMatched = i;
+        // Its path cannot be read, so the index must be written again even if no book changed.
+        priorDamaged |= r.folderId >= previous.header().folderCount;
       }
+      previous.setBuffered(false);
       std::sort(priorList.get(), priorList.get() + priorCount, priorPathLess);
     } else if (previous.ioFailed()) {
       LOG_ERR("LIBIDX", "cannot read previous index; rebuild deferred");
@@ -1307,8 +1379,8 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   stats.unchanged = st.reused;
   stats.enriched = st.enriched;
 
-  if (previous.isOpen() && st.books == priorCount && st.reused == priorCount && stats.metadataReused == priorCount &&
-      st.unreadableSkipped == 0) {
+  if (previous.isOpen() && !priorDamaged && st.books == priorCount && st.reused == priorCount &&
+      stats.metadataReused == priorCount && st.unreadableSkipped == 0) {
     previous.close();
     Storage.remove(STAGE_PATH);
     Storage.remove(folderStagePath.c_str());
@@ -1440,6 +1512,9 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
             static_cast<unsigned>(ESP.getMaxAllocHeap()));
     auto keys = makeUniqueNoThrow<SortKey[]>(st.books);
     if (keys) {
+      // Titles that merely start alike are common ("One Piece, Vol. 1"); comparing these
+      // hashes first saves reading each pair of them back from the card.
+      auto foldHashes = st.readMetadata ? makeUniqueNoThrow<uint32_t[]>(st.books) : nullptr;
       HalFile stage;
       if (!Storage.openFileForRead("LIBIDX", STAGE_PATH, stage)) {
         LOG_ERR("LIBIDX", "title sort: cannot reopen the record stage");
@@ -1462,6 +1537,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
         memset(keys[i].key, 0, sizeof(keys[i].key));
         memcpy(keys[i].key, r.fold, std::min<size_t>(r.foldLen, sizeof(keys[i].key)));
         keys[i].ordinal = i;
+        if (foldHashes) foldHashes[i] = fnv1a::hash(r.fold, std::min<size_t>(r.foldLen, sizeof(r.fold)));
       }
       if (!stage.close()) {
         LOG_ERR("LIBIDX", "title sort: stage close failed");
@@ -1522,6 +1598,16 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
           for (uint16_t k = runStart; k < runEnd; ++k) {
             serviceBuilder(serviceUnits);
             const uint16_t candOrd = keys[k].ordinal;
+            const auto mayShareTitle = [&](const uint16_t j) {
+              return !foldHashes || foldHashes[order[j]] == foldHashes[candOrd];
+            };
+            bool compare = false;
+            for (uint16_t j = runKeptBase; j < keptCount && !compare; ++j) compare = mayShareTitle(j);
+            if (!compare) {
+              volumeOf[keptCount] = candOrd;
+              order[keptCount++] = candOrd;
+              continue;
+            }
             if (!loadStaged(candOrd, pairBuf[0])) {
               volumeOf[keptCount] = candOrd;
               order[keptCount++] = candOrd;
@@ -1529,11 +1615,13 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
             }
             const StagedEntry& cand = pairBuf[0];
             bool duplicate = false;
-            if (cand.record.metadataStatus == CLIX_METADATA_EXTRACTED && cand.titleLen > 0 && cand.authorLen > 0) {
-              const std::string candAuthor = fold(std::string_view(cand.author, cand.authorLen));
+            const std::string candAuthor = fold(std::string_view(cand.author, cand.authorLen));
+            // A title or author that folds to nothing cannot show that two books are the same.
+            if (cand.record.metadataStatus == CLIX_METADATA_EXTRACTED && cand.record.foldLen > 0 &&
+                !candAuthor.empty() && cand.titleLen > 0) {
               const bool candXtc = FsHelpers::hasXtcExtension(std::string(cand.name, cand.record.nameLen));
               for (uint16_t j = runKeptBase; j < keptCount; ++j) {
-                if (!loadStaged(order[j], pairBuf[1])) continue;
+                if (!mayShareTitle(j) || !loadStaged(order[j], pairBuf[1])) continue;
                 const StagedEntry& cur = pairBuf[1];
                 if (cur.record.metadataStatus != CLIX_METADATA_EXTRACTED || cur.titleLen == 0 || cur.authorLen == 0)
                   continue;

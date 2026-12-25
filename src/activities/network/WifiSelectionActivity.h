@@ -153,5 +153,9 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
-  bool preventAutoSleep() override { return true; }
+  // An abandoned list, failure or forget prompt may sleep. The save prompt still holds a typed password.
+  bool preventAutoSleep() override {
+    return state != WifiSelectionState::NETWORK_LIST && state != WifiSelectionState::CONNECTION_FAILED &&
+           state != WifiSelectionState::FORGET_PROMPT;
+  }
 };

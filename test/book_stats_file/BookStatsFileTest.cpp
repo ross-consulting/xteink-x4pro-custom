@@ -31,6 +31,7 @@ class BookStatsFileTest : public ::testing::Test {
     fake::cardGone = false;
     fake::readsBeforeFailure = -1;
     fake::failAllocations = false;
+    fake::stringLimit = std::string::npos;
     BOOK_STATS.clear();
     ASSERT_EQ(BOOK_STATS.load(), LoadResult::Missing);
   }
@@ -98,6 +99,20 @@ TEST_F(BookStatsFileTest, OutOfMemoryNeverOverwritesTheFile) {
   EXPECT_EQ(fake::files[FILE_PATH], good);
 }
 
+TEST_F(BookStatsFileTest, SaveWithoutRoomForTheTextKeepsTheFile) {
+  saveOneBook();
+  const std::string good = fake::files[FILE_PATH];
+  fake::stringLimit = good.size();
+  BOOK_STATS.recordSession("/b.epub", "B", "Author", 1, 60, 1700000100, false);
+  EXPECT_EQ(fake::files[FILE_PATH], good);
+
+  fake::stringLimit = std::string::npos;
+  ASSERT_TRUE(BOOK_STATS.saveToFile());
+  BOOK_STATS.clear();
+  ASSERT_EQ(BOOK_STATS.load(), LoadResult::Loaded);
+  EXPECT_EQ(BOOK_STATS.getStats().size(), 2u);
+}
+
 TEST_F(BookStatsFileTest, SilentCardIsNotTakenForAMissingFile) {
   saveOneBook();
   BOOK_STATS.clear();
@@ -158,6 +173,51 @@ TEST_F(BookStatsFileTest, RebuildDoesNotCountMovedBooksTwiceOrFinishThem) {
   BOOK_STATS.updatePath("/Read/2/vol.epub", "/v2/vol.epub");
   ASSERT_TRUE(BOOK_STATS.rebuildFromLog(&logVolumes));
   EXPECT_EQ(BOOK_STATS.totals().completed, 0u);
+}
+
+TEST_F(BookStatsFileTest, ImportedRowsGrowInSmallSteps) {
+  constexpr size_t BOOKS = 300;
+  ASSERT_TRUE(BOOK_STATS.importSessionLogOnce([](void (*visit)(const SessionLogEntry&, void*), void* ctx) {
+    for (size_t i = 0; i < BOOKS; ++i) {
+      const std::string path = "/" + std::to_string(i) + ".epub";
+      SessionLogEntry entry;
+      entry.path = path.c_str();
+      entry.start = 1700000000;
+      entry.seconds = 60;
+      visit(entry, ctx);
+    }
+    return true;
+  }));
+  EXPECT_EQ(BOOK_STATS.getStats().size(), BOOKS);
+  EXPECT_EQ(BOOK_STATS.totals().seconds, 60u * BOOKS);
+  EXPECT_LE(BOOK_STATS.getStats().capacity(), BOOKS + 32);
+}
+
+bool logTwoBooksOfOnePath(void (*visit)(const SessionLogEntry&, void*), void* ctx) {
+  SessionLogEntry entry;
+  entry.path = "/book.epub";
+  entry.start = 1700000000;
+  entry.title = "Gone";
+  entry.seconds = 600;
+  entry.pages = 10;
+  visit(entry, ctx);
+  entry.title = "Moved";
+  entry.seconds = 300;
+  entry.pages = 5;
+  visit(entry, ctx);
+  return true;
+}
+
+TEST_F(BookStatsFileTest, RebuildDoesNotGiveARetiredBooksTimeToTheNextOne) {
+  BOOK_STATS.recordSession("/Read/book.epub", "Gone", "", 10, 600, 1700000100, true);
+  BOOK_STATS.recordSession("/book.epub", "Moved", "", 5, 300, 1700000200, false);
+  ASSERT_TRUE(BOOK_STATS.importSessionLogOnce([](void (*)(const SessionLogEntry&, void*), void*) { return true; }));
+  BOOK_STATS.updatePath("/book.epub", "/Read/book.epub");
+  ASSERT_TRUE(BOOK_STATS.rebuildFromLog(&logTwoBooksOfOnePath));
+  EXPECT_EQ(BOOK_STATS.totals().books, 2u);
+  EXPECT_EQ(BOOK_STATS.totals().pages, 15u);
+  EXPECT_EQ(BOOK_STATS.totals().seconds, 900u);
+  EXPECT_EQ(BOOK_STATS.totals().completed, 1u);
 }
 
 TEST_F(BookStatsFileTest, NewerVersionIsLeftInPlace) {

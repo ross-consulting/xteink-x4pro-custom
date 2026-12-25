@@ -7,12 +7,22 @@
 #include "SeriesCatalog.h"
 
 namespace library {
+namespace {
+struct BufferedScan {
+  LibraryIndexFile& index;
+  explicit BufferedScan(LibraryIndexFile& index) : index(index) { index.setBuffered(true); }
+  ~BufferedScan() { index.setBuffered(false); }
+  BufferedScan(const BufferedScan&) = delete;
+  BufferedScan& operator=(const BufferedScan&) = delete;
+};
+}  // namespace
 
 bool findNextInSeries(LibraryIndexFile& index, const std::string& bookPath, bool (*const exists)(const char* path),
                       NextInSeries& out) {
   const uint16_t total = index.bookCount();
   const uint64_t wanted = clixPathHash(bookPath.data(), bookPath.size());
 
+  const BufferedScan scan(index);
   ClixRecord record{};
   std::string series;
   std::optional<float> rank;

@@ -19,6 +19,7 @@
 
 #include "BookStatsStore.h"
 #include "SyncRequest.h"
+#include "util/BlockLineReader.h"
 
 namespace {
 constexpr char LOG_PATH[] = "/.crosspoint/reading_sessions.jsonl";
@@ -29,6 +30,7 @@ constexpr size_t BATCH_SIZE = 20;  // server limit per request
 // Bounds one manual sync to 200 sessions when a long history is first uploaded.
 constexpr size_t MAX_BATCHES = 10;
 constexpr size_t MAX_LINE = 512;
+constexpr size_t READ_BLOCK = 4096;
 constexpr int MAX_TITLE_BYTES = 80;
 
 // Server limits; a session outside them would make the server reject its whole batch.
@@ -310,18 +312,16 @@ bool readingSessionLog::forEach(void (*visit)(const SessionLogEntry&, void*), vo
   HalFile file = Storage.open(LOG_PATH);
   if (!file) return false;
 
-  const auto lineBuffer = makeUniqueNoThrow<char[]>(MAX_LINE + 1);
-  if (!lineBuffer) {
+  const auto block = makeUniqueNoThrow<char[]>(READ_BLOCK);
+  if (!block) {
     file.close();
     return false;
   }
-  char* const line = lineBuffer.get();
+  BlockLineReader<HalFile> lines(file, block.get(), READ_BLOCK, MAX_LINE);
   const int64_t now = clockNow();
 
-  size_t offset = 0;
   uint32_t lineCount = 0;
-  bool ioError = false;
-  while (readLine(file, offset, line, MAX_LINE + 1, &ioError)) {
+  while (char* const line = lines.next()) {
     if ((++lineCount & 0x3Fu) == 0) delay(1);
     if (line[0] == '\0') continue;
 
@@ -357,5 +357,5 @@ bool readingSessionLog::forEach(void (*visit)(const SessionLogEntry&, void*), vo
   }
 
   file.close();
-  return !ioError;
+  return !lines.failed();
 }

@@ -138,6 +138,8 @@ class ActivityManager {
   // Trigger a render and block until it completes.
   // Must NOT be called from the render task or while holding a RenderLock.
   void requestUpdateAndWait();
+  // Starts a paint requested during setup() at once instead of at the end of the first loop().
+  void startRequestedUpdate();
 };
 
 extern ActivityManager activityManager;  // singleton, to be defined in main.cpp

@@ -96,7 +96,11 @@ namespace {
 // Set by the ISR, cleared by consumeTouchEdge() in one atomic exchange so an
 // edge arriving between the read and the clear is never lost.
 std::atomic<bool> s_touchEdge{false};
-void IRAM_ATTR onTouchEdge() { s_touchEdge.store(true, std::memory_order_relaxed); }
+std::atomic<uint32_t> s_touchEdges{0};
+void IRAM_ATTR onTouchEdge() {
+  s_touchEdge.store(true, std::memory_order_relaxed);
+  s_touchEdges.fetch_add(1, std::memory_order_relaxed);
+}
 }  // namespace
 #endif
 
@@ -105,6 +109,14 @@ bool HalGPIO::consumeTouchEdge() {
   return s_touchEdge.exchange(false, std::memory_order_relaxed);
 #else
   return false;
+#endif
+}
+
+uint32_t HalGPIO::touchEdgeCount() const {
+#if CROSSPOINT_TOUCH_EDGE_LATCH
+  return s_touchEdges.load(std::memory_order_relaxed);
+#else
+  return 0;
 #endif
 }
 

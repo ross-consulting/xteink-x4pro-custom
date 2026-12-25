@@ -7,8 +7,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
-#include <vector>
 
 class GfxRenderer;
 
@@ -57,7 +57,8 @@ class HomeCoverCache {
   size_t coverCacheUsed = 0;
 
   HalMemory::PsramBuffer lruPool;
-  std::vector<LruEntry> lruEntries;
+  std::unique_ptr<LruEntry[]> lruEntries;
+  size_t lruEntryCount = 0;
   size_t lruMaxEntries = 0;
   size_t lruSlotStride = 0;
   uint32_t lruClock = 0;

@@ -233,6 +233,10 @@ void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string&
 // key only; on other boards a press stops the build once the loop has debounced it.
 bool buttonContactClosed() { return gpio.rawInputActive(); }
 
+// The same, or a touch reported since touchEdgesBefore was taken: work nobody waits for makes way.
+uint32_t touchEdgesBefore = 0;
+bool inputStarted() { return buttonContactClosed() || gpio.touchEdgeCount() != touchEdgesBefore; }
+
 // Only single-page selections can be restored: the reader moves to the end page
 // after a clipping, so a multi-page range can no longer be mapped back.
 ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& clipping) {
@@ -255,6 +259,7 @@ EpubReaderActivity::~EpubReaderActivity() {
 
   if (footnoteDepth > 0 && epub) saveLinkStack();
 
+  dropNextChapterBuild();
   section.reset();
   CLIPPINGS.unload();
 #if CROSSPOINT_VECTOR_FONTS
@@ -564,6 +569,75 @@ void EpubReaderActivity::idlePrewarmTick() {
   }
 }
 
+void EpubReaderActivity::dropNextChapterBuild() {
+  nextSection.reset();  // keeps the pages built so far as a partial chapter file
+  nextBuildFrame.reset();
+  nextBuildActive = false;
+}
+
+void EpubReaderActivity::nextChapterTick() {
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return;
+  const int target = currentSpineIndex + 1;
+  float nx = 0.0f;
+  float ny = 0.0f;
+  if (!section || section->isBuilding() || section->isPartial() || !renderer.hasFrameBuffer() || pageBufferStale ||
+      overlay != Overlay::None || SETTINGS.ble.enabled || target >= epub->getSpineItemsCount()) {
+    dropNextChapterBuild();
+    return;
+  }
+  if (!nextSection && (nextBuildTriedPage == section->currentPage || lastRenderCompleteMs == 0 ||
+                       millis() - lastRenderCompleteMs < NEXT_BUILD_IDLE_MS ||
+                       section->currentPage + NEXT_BUILD_PAGES_LEFT < static_cast<int>(section->pageCount))) {
+    return;
+  }
+  if (pendingManualTurn != 0 || buttonContactClosed() || anyButtonPressed() ||
+      (gpio.hasTouch() && gpio.isTouchHeldAt(nx, ny))) {
+    return;
+  }
+  if (!buildTickHeapGate()) {
+    dropNextChapterBuild();  // its parser is what holds the memory
+    return;
+  }
+
+  const size_t frameBytes = renderer.getBufferSize();
+  if (!nextSection) {
+    nextBuildTriedPage = section->currentPage;
+    if (epub->getCumulativeSpineItemSize(target) - epub->getCumulativeSpineItemSize(currentSpineIndex) >
+        NEXT_BUILD_MAX_BYTES) {
+      return;
+    }
+    const ReaderRenderSpec spec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
+    auto next = makeUniqueNoThrow<Section>(epub, target, renderer);
+    if (!next || (next->loadSectionFile(spec) && !next->isPartial())) return;
+    nextBuildFrame = HalMemory::allocatePsram(frameBytes);
+    if (!nextBuildFrame) return;
+    HalPowerManager::Lock powerLock;
+    touchEdgesBefore = gpio.touchEdgeCount();
+    if (!next->startBuild(spec, nullptr, &inputStarted)) {
+      dropNextChapterBuild();
+      return;
+    }
+    LOG_DBG("ERS", "Building next chapter %d ahead", target);
+    nextSection = std::move(next);
+    nextBuildActive = true;
+    return;
+  }
+
+  // Pictures in the chapter borrow the framebuffer, which comes back white under the shown page.
+  memcpy(nextBuildFrame.get(), renderer.getFrameBuffer(), frameBytes);
+  const uint32_t loansBefore = renderer.frameBufferLoanCount();
+  touchEdgesBefore = gpio.touchEdgeCount();
+  const bool built = nextSection->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, &inputStarted);
+  if (renderer.frameBufferLoanCount() != loansBefore) {
+    memcpy(renderer.getFrameBuffer(), nextBuildFrame.get(), frameBytes);
+  }
+  if (built && !nextSection->isBuildComplete()) return;
+  LOG_DBG("ERS", "Next chapter %d ahead: %s", target, built ? "ready" : "failed");
+  dropNextChapterBuild();
+  idlePrewarmOffset = 0;  // the build released the font caches
+}
+
 void EpubReaderActivity::openDictionaryWordSelect() {
   if (SETTINGS.dictionaryName[0] == '\0') {
     pendingLookupSelection = {};
@@ -792,6 +866,29 @@ void EpubReaderActivity::openClippings() {
   });
 }
 
+void EpubReaderActivity::updateFinishActions(const bool atEndOfBook) {
+  if (SETTINGS.removeReadBooksFromRecents) {
+    if (atEndOfBook && finishedByReading() && !recentsEntryRemoved) {
+      recentsEntryRemoved = RECENT_BOOKS.removeByPath(epub->getPath());
+    } else if (!atEndOfBook && recentsEntryRemoved) {
+      RECENT_BOOKS.addBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
+      recentsEntryRemoved = false;
+    }
+  }
+
+  if (atEndOfBook && finishedByReading()) {
+    pendingReadFolderMove = SETTINGS.moveFinishedToReadFolder && !isInReadFolder(epub->getPath());
+  } else {
+    pendingReadFolderMove = false;
+  }
+}
+
+void EpubReaderActivity::onExit() {
+  ReaderActivity::onExit();
+  // The reader can be left before loop() saw the end screen; the destructor does the move.
+  if (epub) updateFinishActions(currentSpineIndex > 0 && isAtEndOfBook());
+}
+
 void EpubReaderActivity::loop() {
   if (loadFailurePopup.isActive()) {
     loadFailurePopup.handleInput(mappedInput, [this] { requestUpdate(); });
@@ -800,6 +897,15 @@ void EpubReaderActivity::loop() {
   if (!epub) {
     finish();
     return;
+  }
+
+  // Before the input is acted on: it may change the layout or release the book.
+  if (nextBuildActive && (overlay != Overlay::None || buttonContactClosed() || anyButtonPressed() ||
+                          gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity())) {
+    // While a page is being drawn the input must not wait; renderBook() drops the build itself
+    // before it replaces the chapter.
+    RenderLock lock(RenderLock::Mode::Try);
+    if (lock.ownsLock()) dropNextChapterBuild();
   }
 
   rememberBookOnceRendered();
@@ -851,20 +957,7 @@ void EpubReaderActivity::loop() {
   const bool atEndOfBook = currentSpineIndex > 0 && currentSpineIndex >= epub->getSpineItemsCount();
   clearEndOfBookOptionsIfNeeded();
 
-  if (SETTINGS.removeReadBooksFromRecents) {
-    if (atEndOfBook && finishedByReading() && !recentsEntryRemoved) {
-      recentsEntryRemoved = RECENT_BOOKS.removeByPath(epub->getPath());
-    } else if (!atEndOfBook && recentsEntryRemoved) {
-      RECENT_BOOKS.addBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), epub->getThumbBmpPath());
-      recentsEntryRemoved = false;
-    }
-  }
-
-  if (atEndOfBook && finishedByReading()) {
-    pendingReadFolderMove = SETTINGS.moveFinishedToReadFolder && !isInReadFolder(epub->getPath());
-  } else {
-    pendingReadFolderMove = false;
-  }
+  updateFinishActions(atEndOfBook);
 
   const bool rtlBook = ReaderUtils::isRtlBookLanguage(epub->getLanguage());
   const auto touch = ReaderUtils::detectTouchPageTurn(renderer, mappedInput, rtlBook);
@@ -1148,6 +1241,7 @@ void EpubReaderActivity::loop() {
     // Nothing to act on in this frame: build more of the chapter or prewarm ahead.
     if (!backgroundBuildTick()) {
       idlePrewarmTick();
+      nextChapterTick();
     }
     return;
   }
@@ -1464,6 +1558,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
           uint16_t backupPage = section->currentPage;
           uint16_t backupPageCount = section->pageCount;
           if (onLastPageOfBook()) backupSpine = epub->getSpineItemsCount();
+          dropNextChapterBuild();  // its files are in the cache too
           section.reset();
           epub->clearCache();
           epub->setupCacheDir();
@@ -1525,7 +1620,10 @@ unsigned long EpubReaderActivity::confirmLongPressThreshold() const {
 }
 
 bool EpubReaderActivity::launchKOReaderSync() {
-  flushReaderSession();
+  {
+    RenderLock lock;  // a page still being painted adds its reading time first
+    flushReaderSession();
+  }
 
   // Without a KOReader server the sync activity only brings the device online
   // and drains that outbox; a failed join exits back to the reader with the
@@ -1563,6 +1661,7 @@ bool EpubReaderActivity::launchKOReaderSync() {
     discardOverlayPage();
     ImageBlock::releaseRenderCache();
     ImageBlock::setExtractor(nullptr, nullptr);
+    dropNextChapterBuild();
     section.reset();
     if (auto* fcm = renderer.getFontCacheManager()) {
       fcm->releaseSdFontCaches();
@@ -1819,7 +1918,7 @@ bool EpubReaderActivity::skipLoopDelay() {
   // The main loop holds the render lock while querying this hint. It keeps yielding while a button
   // is down: a press that starts inside a long build step gets its second debounce sample ~5 ms
   // after the step instead of after a 10 ms sleep.
-  return overlay == Overlay::None && !buildHeapPaused && backgroundBuildWanted();
+  return overlay == Overlay::None && !buildHeapPaused && (nextSection || backgroundBuildWanted());
 }
 
 void EpubReaderActivity::renderBook() {
@@ -1891,6 +1990,8 @@ void EpubReaderActivity::renderBook() {
     pagePrerender.valid = false;
     const auto filepath = epub->getSpineItem(currentSpineIndex).href;
     LOG_DBG("ERS", "Loading file: %s, index: %d", filepath.c_str(), currentSpineIndex);
+    dropNextChapterBuild();  // may be this chapter: its pages must be on the card before the load
+    nextBuildTriedPage = -1;
     section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
     partialRebuildStartFailed = false;
 

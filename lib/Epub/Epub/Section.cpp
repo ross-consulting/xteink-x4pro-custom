@@ -133,6 +133,21 @@ Section::Section(const std::shared_ptr<Epub>& epub, const int spineIndex, GfxRen
 // (no-op once a build has completed or never started).
 Section::~Section() { suspendBuild(); }
 
+namespace {
+// Refuses further data once cancelled, which ends the unpacking.
+struct UnpackSink final : Print {
+  UnpackSink(HalFile& file, bool (*cancel)()) : file(file), cancel(cancel) {}
+  HalFile& file;
+  bool (*cancel)();
+  bool cancelled = false;
+  size_t write(const uint8_t byte) override { return write(&byte, 1); }
+  size_t write(const uint8_t* data, const size_t size) override {
+    cancelled = cancelled || (cancel && cancel());
+    return cancelled ? 0 : file.write(data, size);
+  }
+};
+}  // namespace
+
 uint32_t Section::onPageComplete(std::unique_ptr<Page> page) {
   if (!file) {
     LOG_ERR("SCT", "File not open for writing page %d", builtPageCount_);
@@ -321,7 +336,8 @@ bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::functio
   return buildComplete_;
 }
 
-bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void()>& popupFn) {
+bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void()>& popupFn,
+                         bool (*cancelUnpack)()) {
   if (build_) {
     LOG_ERR("SCT", "startBuild called while a build is already active");
     return false;
@@ -389,7 +405,8 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
       // Larger chunks mean far fewer SD writes inflating the HTML; a 1KB chunk turned a 584KB
       // single-spine novel into ~570 tiny writes (multi-second). 8KB keeps the transient buffers
       // small while cutting the write count 8x.
-      streamed = epub->readItemContentsToStream(localPath, tmpHtml, 8192);
+      UnpackSink sink(tmpHtml, cancelUnpack);
+      streamed = epub->readItemContentsToStream(localPath, sink, 8192);
       fileSize = tmpHtml.size();
       // Explicitly close() file before calling Storage.remove()
       tmpHtml.close();
@@ -399,6 +416,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
         Storage.remove(tmpHtmlPath.c_str());
         LOG_DBG("SCT", "Removed incomplete temp file after failed attempt");
       }
+      if (sink.cancelled) return false;
     }
 
     if (!streamed) {
@@ -510,7 +528,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
 
   if (!build_->parser->beginParse()) {
     LOG_ERR("SCT", "Failed to begin parse");
-    abandonBuild();
+    suspendBuild();  // nothing was parsed, so the pages of an earlier partial stay good
     return false;
   }
   build_->totalBytes = build_->parser->parseTotalBytes();

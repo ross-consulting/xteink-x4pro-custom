@@ -10,6 +10,7 @@
 #include <HalStorage.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -58,6 +59,14 @@ class LibraryIndexFile {
   bool ranksDegraded() const { return opened && (head.flags & CLIX_FLAG_RANKS_DEGRADED) != 0; }
   bool dedupDegraded() const { return opened && (head.flags & CLIX_FLAG_DEDUP_DEGRADED) != 0; }
 
+  // Read records and names in 4 KB blocks while scanning every book in ordinal
+  // order. Off by default: one page of rows is cheaper with small reads. Without
+  // memory for a block the reads stay direct. close() also switches it off.
+  void setBuffered(bool on);
+  // Fetch the start of this record's name blob in one read, so that the field
+  // reads that follow need none. Optional: without it they read the card.
+  void prefetchNames(const ClixRecord& record);
+
   // Record ordinal of the row at display position `row` in `order`. Returns
   // 0xFFFF when out of range, which callers treat as "no such row" rather than
   // indexing anyway.
@@ -94,14 +103,31 @@ class LibraryIndexFile {
   bool readPath(const ClixRecord& record, std::string& out);
 
  private:
+  struct Window {
+    std::unique_ptr<uint8_t[]> data;
+    uint32_t capacity = 0;
+    uint32_t start = 0;  // file offset of data[0]
+    uint32_t length = 0;
+
+    bool allocate(uint32_t bytes);
+    void release();
+    bool holds(uint32_t offset, size_t len) const;
+  };
+
   bool openImpl(const char* path, bool acceptStaleFold);
   bool readAt(uint32_t offset, void* dst, size_t len);
+  Window* windowFor(uint32_t offset);
+  bool fillWindow(Window& window, uint32_t offset, uint32_t len);
   bool readBlobField(const ClixRecord& record, uint8_t field, std::string& out);
 
   HalFile file;
   ClixHeader head{};
   bool opened = false;
   bool readFailed = false;
+  bool buffered = false;
+  Window folderWindow;
+  Window recordWindow;
+  Window nameWindow;
   ClixValidity lastValidity = ClixValidity::BadMagic;
 };
 

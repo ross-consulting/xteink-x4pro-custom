@@ -117,6 +117,40 @@ TEST_F(BookStatsStoreTest, UpdatePathRenamesAndMerges) {
   EXPECT_EQ(BOOK_STATS.totals().completed, 1u);
 }
 
+TEST_F(BookStatsStoreTest, UpdatePathOntoAnotherBooksRowKeepsTheMovedBook) {
+  BOOK_STATS.recordSession("/Read/book.epub", "Gone", "AuthorG", 10, 600, 1000, true);
+  BOOK_STATS.recordSession("/book.epub", "Moved", "AuthorM", 5, 300, 2000, false, 4000);
+  const StatTotals before = BOOK_STATS.totals();
+
+  BOOK_STATS.updatePath("/book.epub", "/Read/book.epub");
+  const auto& stats = BOOK_STATS.getStats();
+  ASSERT_EQ(stats.size(), 1u);
+  EXPECT_EQ(stats[0].path, "/Read/book.epub");
+  EXPECT_EQ(stats[0].title, "Moved");
+  EXPECT_EQ(stats[0].author, "AuthorM");
+  EXPECT_EQ(stats[0].pagesRead, 5u);
+  EXPECT_EQ(stats[0].activeSeconds, 300ull);
+  EXPECT_EQ(stats[0].progressBp, 4000);
+  EXPECT_FALSE(stats[0].completed);
+
+  const StatTotals after = BOOK_STATS.totals();
+  EXPECT_EQ(after.pages, before.pages);
+  EXPECT_EQ(after.seconds, before.seconds);
+  EXPECT_EQ(after.completed, before.completed);
+  EXPECT_EQ(after.books, before.books);
+}
+
+TEST_F(BookStatsStoreTest, UpdatePathMergesRowsWithTheSameTitle) {
+  BOOK_STATS.recordSession("/Read/book.epub", "Book", "", 10, 600, 1000, true);
+  BOOK_STATS.recordSession("/book.epub", "Book", "", 5, 300, 2000, false);
+  BOOK_STATS.updatePath("/book.epub", "/Read/book.epub");
+  const StatTotals total = BOOK_STATS.totals();
+  EXPECT_EQ(total.books, 1u);
+  EXPECT_EQ(total.pages, 15u);
+  EXPECT_EQ(total.seconds, 900ull);
+  EXPECT_EQ(total.completed, 1u);
+}
+
 TEST_F(BookStatsStoreTest, EvictsLeastRecentlyReadPreservingTotals) {
   BOOK_STATS.recordSession("/a.epub", "A", "AuthorA", 10, 60, 1000, true);
   BOOK_STATS.recordSession("/b.epub", "B", "AuthorB", 20, 120, 2000, false);
@@ -342,7 +376,8 @@ TEST_F(BookStatsStoreTest, KeepsPaceAcrossSaveAndMove) {
   BOOK_STATS.recordSession("/a.epub", "A", "", 1, 60, 1000, false, 100, 0, {100, 600});
   BOOK_STATS.recordSession("/a.epub", "A", "", 1, 60, 1000, false, 200, 0, {50, 300});
   BOOK_STATS.recordSession("/a.epub", "A", "", 1, 60, 1000, false, 200, 0, {-5, 300});
-  BOOK_STATS.recordSession("/b.epub", "B", "", 1, 60, 1000, false, 200, 0, {10, 30});
+  // Only copies of one book are merged, so both have the same title.
+  BOOK_STATS.recordSession("/b.epub", "A", "", 1, 60, 1000, false, 200, 0, {10, 30});
   JsonDocument doc;
   BOOK_STATS.toJson(doc);
   BOOK_STATS.clear();
