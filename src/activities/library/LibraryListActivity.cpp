@@ -220,6 +220,7 @@ void LibraryListActivity::resolvePinned() {
   for (size_t i = 0; i < count; i++) {
     if (!library::isLibraryBookFile(books[i].path)) continue;
     pinnedStoreIndices[pinnedTotal] = static_cast<uint8_t>(i);
+    pinnedFileSizes[pinnedTotal] = 0;
     pinnedAscRows[pinnedTotal++] = 0xFFFF;
   }
   if (pinnedTotal > 0 && index.isOpen()) {
@@ -233,6 +234,8 @@ void LibraryListActivity::resolvePinned() {
       HalFile file;
       if (Storage.openFileForRead("LIB", path.c_str(), file)) {
         identities[i].fileSize = static_cast<uint32_t>(file.fileSize());
+        pinnedFileSizes[i] = file.fileSize64();
+        pinnedModificationTimes[i] = file.modificationTime();
       }
     }
     if (!index.recentRowsFor(identities, pinnedTotal, pinnedAscRows)) {
@@ -1413,7 +1416,10 @@ bool LibraryListActivity::resolveCoverEntry(const int entry, std::string& path, 
     path = book->path;
     label = book->title;
     // Not the stored pattern: it still names the old cover after the file was replaced.
-    pattern = bookthumb::pathPattern(path);
+    const int pin = isDescending(sortOrder) ? entry : pinnedTotal - 1 - entry;
+    pattern = pinnedFileSizes[pin] > 0
+                  ? bookthumb::pathPatternFast(path, pinnedFileSizes[pin], pinnedModificationTimes[pin])
+                  : bookthumb::pathPattern(path);
     return true;
   }
 

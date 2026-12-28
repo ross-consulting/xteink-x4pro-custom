@@ -80,13 +80,27 @@ void ActivityManager::renderTaskTrampoline(void* param) {
 }
 
 void ActivityManager::renderTaskLoop() {
+  // The main task may finish a refresh too, so its state is only read under the lock. A held lock counts as yes.
+  const auto refreshPending = [] {
+    RenderLock lock(RenderLock::Mode::Try);
+    return !lock.ownsLock() || display.refreshPending();
+  };
+  const auto refreshRunning = [] {
+    RenderLock lock(RenderLock::Mode::Try);
+    return !lock.ownsLock() || (display.refreshPending() && display.refreshBusy());
+  };
   while (true) {
     // Finishing a queued refresh resends the frame, so do it once the panel is done, not at the next tap.
-    while (!ulTaskNotifyTake(pdTRUE, display.refreshPending() ? pdMS_TO_TICKS(10) : portMAX_DELAY)) {
-      if (display.refreshBusy()) continue;
+    while (!ulTaskNotifyTake(pdTRUE, refreshPending() ? pdMS_TO_TICKS(10) : portMAX_DELAY)) {
       RenderLock lock(RenderLock::Mode::Try);
-      if (lock.ownsLock()) display.waitRefreshComplete();
+      if (lock.ownsLock() && display.refreshPending() && !display.refreshBusy()) display.waitRefreshComplete();
     }
+    // Draw once the panel is free, so that quick presses share one refresh instead of queueing one each.
+    // The limit only matters if the panel stops answering; render() then waits with the driver's own timeout.
+    for (int waited = 0; waited < 2000 && refreshRunning(); waited += 5) {
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    ulTaskNotifyTake(pdTRUE, 0);
     // Acquire the lock before reading currentActivity to avoid a TOCTOU race
     // where the main task deletes the activity between the null-check and render().
     RenderLock lock;

@@ -258,6 +258,9 @@ class LibraryListActivity final : public UiTabListActivity {
   // ascending, so unpinned entries map to sort rows with a <=10-step walk.
   uint16_t pinnedAscRows[RecentBooksStore::MAX_RECENT_BOOKS] = {};
   uint8_t pinnedStoreIndices[RecentBooksStore::MAX_RECENT_BOOKS] = {};
+  // Read from the card by resolvePinned(), so that drawing the covers does not open each book again. Size 0: unread.
+  uint64_t pinnedFileSizes[RecentBooksStore::MAX_RECENT_BOOKS] = {};
+  uint32_t pinnedModificationTimes[RecentBooksStore::MAX_RECENT_BOOKS] = {};
   uint16_t overlapRows[RecentBooksStore::MAX_RECENT_BOOKS] = {};
   uint8_t pinnedTotal = 0;
   uint8_t overlapCount = 0;

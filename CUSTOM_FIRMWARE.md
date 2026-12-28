@@ -55,7 +55,7 @@ This repository is built directly on top of the following open-source projects, 
 ### 6. Speed
 - **Next chapter ready in advance:** while the last five pages of a chapter are read, the next chapter is unpacked and laid out in idle time. Any touch or key interrupts it. Chapters over 1 MB, and every chapter while the Bluetooth page turner is enabled, are laid out at the page turn as before.
 - **Wake:** no 250 ms wait for a USB log, and the sync, catalog and plugin settings load while the first page is drawn.
-- **Menus:** on readers with a UC8179 or UC8279 panel, menu screens no longer hold up input while the panel refreshes, so the next screen loads meanwhile. The refresh itself takes as long as before. The SSD1677 panel, inverted output and the first menu after a book page still wait. Settings > About shows the panel.
+- **Menus:** on readers with a UC8179 or UC8279 panel, menu screens no longer hold up input while the panel refreshes. Presses made meanwhile are drawn together in the next refresh. The refresh itself takes as long as before. The SSD1677 panel, inverted output and the first menu after a book page still wait. Settings > About shows the panel.
 - **Input:** keys and touch are read every 6 ms instead of 10 ms while the reader is in use.
 - **Home:** the cover loading bar redraws at most every 1.5 s, because each step is a panel refresh.
 - **Library:** leaving the cover view stops a cover that is still being made; search reads the index in card order; covers stay in memory for each position they were shown in.
