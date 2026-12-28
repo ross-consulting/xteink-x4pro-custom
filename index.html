@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XTEink X4 Pro Custom Firmware</title>
+<meta name="description" content="An unofficial community fork of CrossPoint Reader for the XTEink X4 Pro, with reading stats, a calendar, series browsing and a cover view.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="XTEink X4 Pro Custom Firmware">
+<meta property="og:description" content="An unofficial community fork of CrossPoint Reader for the XTEink X4 Pro, with reading stats, a calendar, series browsing and a cover view.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='5' y='2' width='22' height='28' rx='3' fill='%2316181a'/%3E%3Cpath d='M8 5h16v20H8z' fill='%23e9eae6'/%3E%3Cpath d='M11 15h2v7h-2zM15 9h2v13h-2zM19 12h2v10h-2z' fill='%2316181a'/%3E%3C/svg%3E">
+<style>
+:root{--paper:#e9eae6;--ink:#16181a;--mute:#4a4f52;--line:#a9ada8;--code:#f3f4f0;
+--dither:repeating-conic-gradient(var(--ink) 0 25%,transparent 0 50%) 0 0/4px 4px;
+--serif:Charter,"Bitstream Charter","Sitka Text",Cambria,Georgia,serif}
+@media (prefers-color-scheme:dark){:root{--paper:#17191a;--code:#0f1111;--ink:#dcddd8;--mute:#a7aba8;--line:#4d5253}
+img{filter:brightness(.84)}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:1.125rem/1.6 var(--serif);font-variant-numeric:lining-nums}
+.wrap{max-width:70rem;margin:0 auto;padding:0 1.25rem}
+a{color:inherit;text-underline-offset:.2em;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:3px}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+.skip{position:absolute;left:-99rem}
+.skip:focus{left:1rem;top:1rem;background:var(--ink);color:var(--paper);padding:.5rem 1rem;z-index:1}
+h1,h2,h3{line-height:1.12;text-wrap:balance;margin:0}
+h1{font-size:clamp(2.4rem,5.6vw,4.1rem);letter-spacing:-.025em}
+h2{font-size:clamp(1.9rem,4vw,2.75rem);letter-spacing:-.015em}
+h3{font-size:1.45rem;margin-bottom:1rem}
+p{margin:0 0 1rem;max-width:36em}
+nav ul{display:flex;flex-wrap:wrap;gap:.25rem 1.5rem;list-style:none;margin:0;padding:1rem 0;border-bottom:1px solid var(--line);font-size:1rem}
+nav a{display:inline-block;padding:.25rem 0}
+.hero{display:grid;gap:3rem;padding-block:3rem 4rem}
+.hero h1{margin-bottom:1.5rem}
+.lead{font-size:1.3rem;line-height:1.5}
+.go{display:flex;flex-wrap:wrap;gap:.75rem;margin:1.75rem 0 1.25rem}
+.go a{border:2px solid var(--ink);padding:.6rem 1.1rem;text-decoration:none;font-weight:700}
+.go a:first-child,.go a:hover{background:var(--ink);color:var(--paper)}
+.note{color:var(--mute);font-size:1rem}
+section{padding-block:3.5rem;border-top:4px solid var(--ink)}
+section>h2{margin-bottom:1.25rem}
+.feature{display:grid;gap:2rem;padding-block:2.75rem}
+.feature+.feature{border-top:1px solid var(--line)}
+.feature:last-child{padding-bottom:0}
+ul.plain{margin:0;padding-left:1.15rem;max-width:36em}
+ul.plain li{margin-bottom:.6rem}
+ul.plain li::marker{content:"\25AA  "}
+/* Screenshots are 1-bit dithered at 480x800: show only at 480 or 240 CSS px */
+figure{margin:0;width:240px}
+img{display:block;width:240px;height:400px;outline:1px solid var(--ink)}
+figcaption{font-size:1rem;line-height:1.45;color:var(--mute);margin-top:.75rem}
+@media (min-width:33rem){figure,img{width:480px}img{height:800px;image-rendering:pixelated}}
+table{width:100%;table-layout:fixed;border-collapse:collapse;margin:1.75rem 0 1.25rem;font-variant-numeric:lining-nums tabular-nums}
+caption{text-align:left;color:var(--mute);font-size:1rem;padding-bottom:.75rem}
+th,td{text-align:left;vertical-align:top;padding:.9rem 1rem .9rem 0;border-top:1px solid var(--line)}
+thead th{border-top:0;border-bottom:2px solid var(--ink);padding-block:.4rem}
+tbody tr:first-child>*{border-top:0}
+thead th:first-child{width:40%}tbody th{font-weight:400}
+td{font-size:1.5rem;line-height:1.2;white-space:nowrap}
+td:last-child{font-weight:700}
+.m{display:block;height:10px;margin-top:.5rem;min-width:2px;background:var(--dither)}
+td:last-child .m{background:var(--ink)}
+.warn{border:4px solid var(--ink);padding:1.25rem 1.35rem;margin:1.5rem 0 2rem;max-width:44rem}
+.warn p:first-child{font-size:1.35rem;font-weight:700;line-height:1.25}
+pre{background:var(--code);border:1px solid var(--ink);padding:1rem;overflow-x:auto;font:.95rem/1.65 ui-monospace,Consolas,Menlo,monospace;max-width:44rem;margin:0 0 2rem}
+code{font-family:ui-monospace,Consolas,Menlo,monospace;font-size:.9em;overflow-wrap:anywhere}
+pre code{font-size:1em;overflow-wrap:normal}
+footer{border-top:4px solid var(--ink);padding-block:2rem 3rem;color:var(--mute);font-size:1rem}
+@media (min-width:62rem){
+.hero,.feature{grid-template-columns:minmax(0,1fr) 480px;gap:4.5rem;padding-block:3.5rem}
+.feature.text{grid-template-columns:1fr 1fr}
+section{padding-block:4.5rem}}
+@media (max-width:30rem){td{font-size:1.2rem}th,td{padding-right:.7rem}pre{font-size:.82rem}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="wrap">
+<header><nav aria-label="Page sections"><ul>
+<li><a href="#features">Features</a></li><li><a href="#speed">Speed</a></li><li><a href="#install">Build and install</a></li><li><a href="#credits">Credits and licence</a></li><li><a href="https://github.com/ross-consulting/xteink-x4pro-custom/tree/release-5-hardening">Source</a></li>
+</ul></nav></header>
+<main id="main">
+<div class="hero">
+<div>
+<h1>XTEink X4&nbsp;Pro Custom Firmware</h1>
+<p class="lead">An unofficial community fork of <a href="https://github.com/crosspoint-reader/crosspoint-reader">CrossPoint Reader</a> for the X4 Pro. It adds reading stats, a reading calendar, series in the Library and a cover view.</p>
+<div class="go"><a href="https://github.com/ross-consulting/xteink-x4pro-custom/tree/release-5-hardening">View the source</a><a href="https://github.com/ross-consulting/xteink-x4pro-custom/blob/release-5-hardening/CUSTOM_FIRMWARE.md">Read the feature details</a></div>
+<p class="note">For the XTEink X4 Pro only (ESP32-S3, 16 MB flash, 8 MB PSRAM). Release 5 has to be built from source.</p>
+</div>
+<figure><img src="img/home.png" width="480" height="800" alt="Home screen with the current book at the top and a menu below: Browse Files, Library, Plugins, Reading Stats, File Transfer and Settings."><figcaption>Home, with the Reading Stats button. Screenshot from an X4&nbsp;Pro.</figcaption></figure>
+</div>
+
+<section id="features">
+<h2>What it adds</h2>
+<p>These come on top of what CrossPoint Reader already does. The <a href="https://github.com/ross-consulting/xteink-x4pro-custom/blob/release-5-hardening/CUSTOM_FIRMWARE.md">feature document</a> describes each one in full.</p>
+
+<div class="feature">
+<div>
+<h3>Reading stats and a calendar</h3>
+<ul class="plain">
+<li>Reading Stats has its own button on Home, in all five home themes.</li>
+<li>See your reading time, last 7 days, books finished and pages read, then your top books by time. Tap a book to open it.</li>
+<li>The calendar row shows your streak and today's time. It opens a month calendar.</li>
+<li>Set a daily goal in minutes, or use 0 so that any reading counts.</li>
+<li>Existing reading history on the card is brought in once, on first boot.</li>
+<li>A book counts as finished when you turn its last page after at least a minute of reading, not when you jump to the end. Hold a book in the list to change its mark yourself.</li>
+</ul>
+</div>
+<figure><img src="img/stats.png" width="480" height="800" loading="lazy" alt="Reading Stats screen: four boxes for reading time, last 7 days, books finished and pages read, then a Reading Calendar row and a list of top books with progress bars."><figcaption>Reading Stats. Screenshot from an X4&nbsp;Pro.</figcaption></figure>
+</div>
+
+<div class="feature">
+<div>
+<h3>A Library with series and covers</h3>
+<ul class="plain">
+<li>A Series tab groups books using the series names and numbers from Calibre or EPUB 3. Book 1.5 sits between 1 and 2, and books without a number go last.</li>
+<li>The gear icon lets you choose which tabs appear: Recent, Title, Author and Series.</li>
+<li>Switch between a list and a cover grid from the header. The grid is 3 by 2 in portrait and 5 by 1 in landscape.</li>
+<li>Cover view works in every tab and inside a series.</li>
+<li>Missing covers are made in the background, so you can keep scrolling and tapping.</li>
+</ul>
+</div>
+<figure><img src="img/library.png" width="480" height="800" loading="lazy" alt="Library screen in cover view: Recent, Title and Series tabs with a gear icon, above six book covers in three columns and two rows."><figcaption>Cover view on the Recent tab, with the Author tab hidden. Screenshot from an X4&nbsp;Pro.</figcaption></figure>
+</div>
+
+<div class="feature text">
+<div>
+<h3>While you read</h3>
+<ul class="plain">
+<li><strong>Next in series.</strong> When you finish a book, the next numbered book of its series is first in the list.</li>
+<li><strong>Time left in book.</strong> The EPUB reader menu gives an estimate from your own pace in that book. It needs at least 5 minutes and 0.5% of the book in ordinary page turns.</li>
+<li><strong>Night schedule.</strong> Switch Night Mode, the light warmth, or both at set hours. If you change it by hand, your choice holds until the next scheduled switch. The clock must be set.</li>
+</ul>
+</div>
+<div>
+<h3>Reliability fixes</h3>
+<ul class="plain">
+<li>Authors who share their first 12 letters keep their own names in the Library.</li>
+<li>Indic, Thai, Lao, Khmer and Myanmar titles sort, group and search properly.</li>
+<li>A damaged Library entry is repaired instead of blocking every refresh.</li>
+<li>Recents follows books you move over the web page or WebDAV. A WebDAV overwrite keeps the old book until the move has succeeded.</li>
+<li>An idle Wi-Fi network list no longer stops the reader from going to sleep.</li>
+<li>A power cut while an XTC cover is being saved no longer leaves half a cover.</li>
+</ul>
+<p class="note" style="margin-top:1.25rem">The first Library refresh after updating reads every book again.</p>
+</div>
+</div>
+</section>
+
+<section id="speed">
+<h2>Speed</h2>
+<p>The biggest change is leaving the Library: it no longer waits for a cover that is still being made.</p>
+<table>
+<caption>Measured on one X4 Pro, before = this fork's previous build (2595da0). These are single runs. Bars compare the two times within a row.</caption>
+<thead><tr><th scope="col">Action</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+<tbody>
+<tr><th scope="row">Leaving Library while covers are being made</th><td>57 s<span class="m" style="width:100%"></span></td><td>0.7 s<span class="m" style="width:1.2%"></span></td></tr>
+<tr><th scope="row">Making a large cover (about 1.9&ndash;2 MB)</th><td>13.3 s<span class="m" style="width:100%"></span></td><td>5.9 s<span class="m" style="width:44.4%"></span></td></tr>
+<tr><th scope="row">Going from a book to Home</th><td>2.7 s<span class="m" style="width:100%"></span></td><td>1.8 s<span class="m" style="width:66.7%"></span></td></tr>
+</tbody></table>
+<p><strong>Ordinary menu moves are about the same</strong>, at about 0.55 s, because the <span style="white-space:nowrap">e-ink</span> refresh itself takes about half a second.</p>
+<p>The next chapter is also prepared while you read the last five pages of the current one. Very large chapters, and all chapters while the Bluetooth page turner is enabled, are still laid out at the page turn.</p>
+</section>
+
+<section id="install">
+<h2>Build and install</h2>
+<p>There is no ready-made Release 5 download. The <code>.bin</code> file in the repository's <code>artifacts</code> folder is an older build, so build from source instead.</p>
+<div class="warn" role="note" aria-label="Warning">
+<p>Before you flash anything, back up your SD card and the full device flash.</p>
+<ul class="plain">
+<li>This firmware is for the X4 Pro only. Do not put it on any other model.</li>
+<li>Flashing is at your own risk. The software comes with no warranty.</li>
+<li>Without a full flash backup, you may have no way back to what is on the device now.</li>
+</ul>
+</div>
+<h3>Build it</h3>
+<p>You need Git, Python 3 and <a href="https://platformio.org/">PlatformIO</a>.</p>
+<pre tabindex="0" role="region" aria-label="Build commands"><code>git clone --recursive https://github.com/ross-consulting/xteink-x4pro-custom.git
+cd xteink-x4pro-custom
+git checkout release-5-hardening
+git submodule update --init --recursive
+pio run -e x4pro</code></pre>
+<h3>Install it</h3>
+<p>This page gives no flash commands or addresses on purpose. Partition layouts differ between devices, so a command that suits one reader can be wrong for another. Check your own device's layout, and read the <a href="https://github.com/ross-consulting/xteink-x4pro-custom/blob/release-5-hardening/CUSTOM_FIRMWARE.md">firmware document</a> first.</p>
+</section>
+
+<section id="credits">
+<h2>Credits and licence</h2>
+<p>This firmware is built on the work of the <a href="https://github.com/crosspoint-reader/crosspoint-reader">CrossPoint Reader</a> project and its contributors. It also uses:</p>
+<ul class="plain">
+<li><a href="https://github.com/Free-Ink/freeink-sdk">FreeInk SDK</a> for display and interface, with <a href="https://github.com/lucide-icons/lucide">Lucide</a> icons and <a href="https://github.com/Free-Ink/epdiy">epdiy</a>.</li>
+<li><a href="https://github.com/crosspoint-reader/crosspoint-reader/pull/4772">CrossPoint pull request #4772</a>, the source of the Library tab picker.</li>
+<li><a href="https://github.com/bblanchon/ArduinoJson">ArduinoJson</a>, <a href="https://github.com/google/googletest">GoogleTest</a>, <a href="https://platformio.org/">PlatformIO</a> and <a href="https://github.com/espressif/esptool">esptool</a>.</li>
+</ul>
+<p style="margin-top:1.25rem">CrossPoint's original code is under the MIT License. Third-party code, fonts, icons and data keep their own licences. The combined firmware executable uses GPLv3 because it includes wolfSSL. See <a href="https://github.com/ross-consulting/xteink-x4pro-custom/blob/release-5-hardening/LICENSE">LICENSE</a> and the <a href="https://github.com/ross-consulting/xteink-x4pro-custom/blob/release-5-hardening/licenses/README.md">licence notes</a>.</p>
+</section>
+</main>
+<footer><p>Unofficial community project. Not affiliated with XTEink or CrossPoint.</p><p>Product names, book titles and cover art belong to their owners.</p></footer>
+</div>
+</body>
+</html>
