@@ -31,6 +31,13 @@ class HalFile : public Print {
     pos += count;
     return static_cast<int>(count);
   }
+  size_t size() const { return bytes->size(); }
+  bool seek(size_t target) {
+    if (target > bytes->size()) return false;
+    pos = target;
+    return true;
+  }
+  bool seekCur(int64_t offset) { return seek(pos + offset); }
   size_t write(uint8_t value) override { return write(&value, 1); }
   size_t write(const uint8_t* data, size_t count) override {
     count = std::min(count, fake::writeLimit - std::min(fake::writeLimit, bytes->size()));

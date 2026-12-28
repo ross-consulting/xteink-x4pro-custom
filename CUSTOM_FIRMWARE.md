@@ -59,6 +59,7 @@ This repository is built directly on top of the following open-source projects, 
 - **Input:** keys and touch are read every 6 ms instead of 10 ms while the reader is in use.
 - **Home:** the cover loading bar redraws at most every 1.5 s, because each step is a panel refresh.
 - **Library:** leaving the cover view stops a cover that is still being made; search reads the index in card order; covers stay in memory for each position they were shown in.
+- **Cover making:** a book's cover is unpacked in memory instead of through a file on the card when it fits, and large JPEG covers are decoded at a half or a quarter of their size for thumbnails.
 - **File browser:** a folder is read once instead of twice.
 - **Compiler:** drawing, fonts, layout and unpacking are built for speed (`scripts/speed_optimize_hot_code.py`); the whole firmware built that way does not fit.
 
@@ -72,7 +73,7 @@ This regenerates i18n, runs the full GoogleTest/CTest host suite, compiles the `
 
 ## Verification Summary
 
-- **Host test suite:** `1,535 / 1,535` passed (upstream tests plus custom tests in `BookStatsFileTest`, `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, `LibraryTabMaskTest`, `ReadingDaysTest`, `BlockLineReaderTest`, `RecentBooksStoreTest`, `XtcCoverTest`, and `HalDisplayTest`).
+- **Host test suite:** `1,538 / 1,538` passed (upstream tests plus custom tests in `BookStatsFileTest`, `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, `LibraryTabMaskTest`, `ReadingDaysTest`, `BlockLineReaderTest`, `RecentBooksStoreTest`, `XtcCoverTest`, and `HalDisplayTest`).
 - **Firmware build:** `pio run -e x4pro` succeeded (`ESP32-S3`, 16 MB flash, 8 MB PSRAM).
 - **Image validation:** `esptool --chip esp32s3 image-info` confirmed valid ESP32-S3 16 MB DIO image, valid checksum, and valid embedded validation hash (see [artifacts/image-info.txt](artifacts/image-info.txt) and [artifacts/SHA256SUMS](artifacts/SHA256SUMS)).
 - **Hardware flashing:** Back up your SD card and device flash before flashing `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`.

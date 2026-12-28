@@ -1,6 +1,6 @@
 #pragma once
 
-#include <HalStorage.h>
+#include <ImageSource.h>
 #include <Logging.h>
 
 #include <cstdint>
@@ -22,7 +22,7 @@ inline uint16_t readLe16(const uint8_t* data) {
   return static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
 }
 
-inline bool skipSubBlocks(HalFile& file) {
+inline bool skipSubBlocks(ImageSource& file) {
   uint8_t blockLen = 0;
   while (true) {
     if (file.read(&blockLen, 1) != 1) {
@@ -37,7 +37,7 @@ inline bool skipSubBlocks(HalFile& file) {
   }
 }
 
-inline bool readBasicInfo(HalFile& file, GifBasicInfo& info) {
+inline bool readBasicInfo(ImageSource file, GifBasicInfo& info) {
   info = {};
   if (!file.seek(0)) {
     LOG_ERR("GIF", "Failed to seek to GIF header");

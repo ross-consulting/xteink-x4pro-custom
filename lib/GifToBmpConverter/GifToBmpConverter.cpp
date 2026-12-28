@@ -31,7 +31,7 @@ struct GifBmpContext {
   uint32_t lastYieldMs{0};
 };
 
-static HalFile* s_gifFile = nullptr;
+static ImageSource* s_gifFile = nullptr;
 
 void* bmpGifOpen(const char* /*filename*/, int32_t* size) {
   if (!s_gifFile || !*s_gifFile) return nullptr;
@@ -126,8 +126,8 @@ constexpr size_t MIN_FREE_HEAP = GIF_DECODER_APPROX_SIZE + 32 * 1024;
 
 }  // namespace
 
-bool GifToBmpConverter::gifFileToBmpStreamInternal(HalFile& gifFile, Print& bmpOut, int targetWidth, int targetHeight,
-                                                   bool oneBit, bool crop, bool originalThresholds) {
+bool GifToBmpConverter::gifFileToBmpStreamInternal(ImageSource gifFile, Print& bmpOut, int targetWidth,
+                                                   int targetHeight, bool oneBit, bool crop, bool originalThresholds) {
   LOG_DBG("GIF", "Converting GIF to %s BMP (target: %dx%d)", oneBit ? "1-bit" : "2-bit", targetWidth, targetHeight);
 
   if (ESP.getFreeHeap() < MIN_FREE_HEAP) {
@@ -223,13 +223,13 @@ bool GifToBmpConverter::gifFileToBmpStreamInternal(HalFile& gifFile, Print& bmpO
   return true;
 }
 
-bool GifToBmpConverter::gifFileToBmpStream(HalFile& gifFile, Print& bmpOut, bool crop, bool originalThresholds) {
+bool GifToBmpConverter::gifFileToBmpStream(ImageSource gifFile, Print& bmpOut, bool crop, bool originalThresholds) {
   const int targetWidth = display.getDisplayHeight();
   const int targetHeight = display.getDisplayWidth();
   return gifFileToBmpStreamInternal(gifFile, bmpOut, targetWidth, targetHeight, false, crop, originalThresholds);
 }
 
-bool GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(HalFile& gifFile, Print& bmpOut, int targetMaxWidth,
+bool GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(ImageSource gifFile, Print& bmpOut, int targetMaxWidth,
                                                        int targetMaxHeight) {
   return gifFileToBmpStreamInternal(gifFile, bmpOut, targetMaxWidth, targetMaxHeight, true, false);
 }

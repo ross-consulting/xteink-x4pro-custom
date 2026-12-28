@@ -7,6 +7,7 @@
 #include <FsHelpers.h>
 #include <GifImageLayout.h>
 #include <GifLimitedWriter.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -1037,7 +1038,47 @@ bool extractGifCover(const Epub& epub, const std::string& href, const std::strin
   return success;
 }
 
-// Extracts the cover to the book cache and converts it into bmpPath.
+// Collects data in a fixed buffer. Data that does not fit is refused.
+class BufferPrint final : public Print {
+  uint8_t* buffer;
+  size_t capacity;
+
+ public:
+  size_t used = 0;
+  bool full = false;
+  BufferPrint(uint8_t* buffer, const size_t capacity) : buffer(buffer), capacity(capacity) {}
+  size_t write(const uint8_t value) override { return write(&value, 1); }
+  size_t write(const uint8_t* data, const size_t size) override {
+    full = full || size > capacity - used;
+    if (full) return 0;
+    memcpy(buffer + used, data, size);
+    used += size;
+    return size;
+  }
+};
+
+// Unpacks the cover into PSRAM, because writing a large one to the card first takes many seconds.
+// Returns an empty buffer when it does not fit there or cannot be read.
+HalMemory::PsramBuffer loadCover(const Epub& epub, const std::string& href, size_t& size,
+                                 const std::atomic<bool>* cancel) {
+  constexpr size_t HEADROOM = 1024 * 1024;  // left for fonts and page buffers
+  size_t expected = 0;
+  if (HalMemory::getPsramHeap().totalBytes == 0 || !epub.getItemSize(href, &expected) || expected == 0) return {};
+  const size_t available = HalMemory::getPsramHeap().largestBlockBytes;
+  if (available <= HEADROOM || expected > available - HEADROOM ||
+      (FsHelpers::hasGifExtension(href) && expected > GifCommon::MAX_FILE_BYTES)) {
+    return {};
+  }
+  auto buffer = HalMemory::allocatePsram(expected);
+  if (!buffer) return {};
+  BufferPrint sink(buffer.get(), expected);
+  CancellablePrint out(sink, cancel);
+  if (!epub.readItemContentsToStream(href, out, 8192) || sink.full) return {};
+  size = sink.used;
+  return buffer;
+}
+
+// Extracts the cover, to the book cache if memory is short, and converts it into bmpPath.
 // A thumbHeight above 0 selects the 1-bit thumbnail; cropped and originalThresholds then do not apply.
 bool generateBmpFromCover(const Epub& epub, const std::string& href, const char* tempName, const std::string& bmpPath,
                           const int thumbHeight, const bool cropped = false, const bool originalThresholds = false,
@@ -1050,6 +1091,15 @@ bool generateBmpFromCover(const Epub& epub, const std::string& href, const char*
   const ScopedCleanup unlock{[]() { xSemaphoreGive(coverGenerationMutex); }};
   // Another caller may have completed this cache while we waited.
   if (Storage.exists(bmpPath.c_str())) return true;
+
+  size_t size = 0;
+  if (const auto image = loadCover(epub, href, size, cancel)) {
+    const bool success = CoverToBmpConverter::coverToBmpFile({image.get(), size}, href, bmpPath, thumbHeight, cropped,
+                                                             originalThresholds, cancel);
+    LOG_DBG("EBP", "Generated %s from memory, success: %s", bmpPath.c_str(), success ? "yes" : "no");
+    return success;
+  }
+  if (cancel && cancel->load()) return false;
 
   const auto imagePath = epub.getCachePath() + tempName;
   const bool extracted = FsHelpers::hasGifExtension(href) ? extractGifCover(epub, href, imagePath, cancel)

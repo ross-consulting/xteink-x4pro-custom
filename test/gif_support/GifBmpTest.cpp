@@ -85,6 +85,14 @@ TEST_F(GifBmpTest, WritesNativeAndScaledThumbnails) {
   }
 }
 
+TEST_F(GifBmpTest, MemoryAndFileGiveTheSameBmp) {
+  const auto bytes = image();
+  Output fromFile, fromMemory;
+  ASSERT_TRUE(GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(file, fromFile, 32, 16));
+  ASSERT_TRUE(GifToBmpConverter::gifFileTo1BitBmpStreamWithSize({bytes.data(), bytes.size()}, fromMemory, 32, 16));
+  EXPECT_EQ(fromMemory.bytes, fromFile.bytes);
+}
+
 TEST_F(GifBmpTest, PreservesPixelsAcrossScalingCroppingAndCanvasGaps) {
   // Reference FNV-1a hashes of complete BMPs, including headers and packed pixels.
   constexpr uint64_t expected[2][8] = {

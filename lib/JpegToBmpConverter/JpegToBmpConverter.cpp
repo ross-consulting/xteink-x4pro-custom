@@ -21,15 +21,15 @@ constexpr size_t JPEG_DECODER_SIZE = 20 * 1024;
 constexpr size_t MIN_FREE_HEAP = JPEG_DECODER_SIZE + 32 * 1024;
 constexpr uint32_t FP_ONE = 1UL << 16;
 
-// Static file pointer for JPEGDEC open callback.
+// Static source pointer for JPEGDEC open callback.
 // Safe in single-threaded embedded context; never accessed concurrently.
-static HalFile* s_jpegFile = nullptr;
+static ImageSource* s_jpegFile = nullptr;
 static uint8_t s_jpegIoSinceYield = 0;
 
 static void yieldToIdle() { vTaskDelay(1); }
 
 static void yieldDuringJpegIo() {
-  if (++s_jpegIoSinceYield < 4) return;
+  if (s_jpegFile->inMemory() || ++s_jpegIoSinceYield < 4) return;
   s_jpegIoSinceYield = 0;
   yieldToIdle();
 }
@@ -48,7 +48,7 @@ void bmpJpegClose(void* /*handle*/) {
 }
 
 int32_t bmpJpegRead(JPEGFILE* pFile, uint8_t* pBuf, int32_t len) {
-  auto* f = reinterpret_cast<HalFile*>(pFile->fHandle);
+  auto* f = static_cast<ImageSource*>(pFile->fHandle);
   if (!f) return 0;
   int32_t n = f->read(pBuf, len);
   if (n < 0) n = 0;
@@ -58,7 +58,7 @@ int32_t bmpJpegRead(JPEGFILE* pFile, uint8_t* pBuf, int32_t len) {
 }
 
 int32_t bmpJpegSeek(JPEGFILE* pFile, int32_t pos) {
-  auto* f = reinterpret_cast<HalFile*>(pFile->fHandle);
+  auto* f = static_cast<ImageSource*>(pFile->fHandle);
   if (!f || !f->seek(pos)) return -1;
   pFile->iPos = pos;
   yieldDuringJpegIo();
@@ -238,7 +238,7 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
 }  // namespace
 
 // Internal implementation with configurable target size and bit depth
-bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& bmpOut, int targetWidth,
+bool JpegToBmpConverter::jpegFileToBmpStreamInternal(ImageSource jpegFile, Print& bmpOut, int targetWidth,
                                                      int targetHeight, bool oneBit, bool crop,
                                                      bool originalThresholds) {
   LOG_DBG("JPG", "Converting JPEG to %s BMP (target: %dx%d)", oneBit ? "1-bit" : "2-bit", targetWidth, targetHeight);
@@ -279,16 +279,27 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
     return false;
   }
 
+  int outWidth = 0;
+  int outHeight = 0;
+  const bool sized = targetWidth > 0 && targetHeight > 0;
+  if (sized && !calculateBmpOutputSize(srcWidth, srcHeight, targetWidth, targetHeight, crop, outWidth, outHeight)) {
+    return false;
+  }
+  // A smaller decode is faster. Thumbnails keep at least twice their size, so the scaler still averages pixels.
+  const auto enoughAt = [&](const int divisor) {
+    return oneBit && sized && srcWidth / divisor >= outWidth * 2 && srcHeight / divisor >= outHeight * 2;
+  };
+
   int decodeScaleFlag = 0;
   int decodeDivisor = 1;
   if (progressiveDecode) {
     // JPEGDEC forces progressive streams to JPEG_SCALE_EIGHTH in DecodeJPEG,
     // so callback coordinates and MCU buffering must use the reduced decode grid.
     decodeDivisor = 8;
-  } else if (srcWidth > MAX_DECODED_WIDTH * 2 || srcHeight > MAX_DECODED_HEIGHT * 2) {
+  } else if (srcWidth > MAX_DECODED_WIDTH * 2 || srcHeight > MAX_DECODED_HEIGHT * 2 || enoughAt(4)) {
     decodeScaleFlag = JPEG_SCALE_QUARTER;
     decodeDivisor = 4;
-  } else if (srcWidth > MAX_DECODED_WIDTH || srcHeight > MAX_DECODED_HEIGHT) {
+  } else if (srcWidth > MAX_DECODED_WIDTH || srcHeight > MAX_DECODED_HEIGHT || enoughAt(2)) {
     decodeScaleFlag = JPEG_SCALE_HALF;
     decodeDivisor = 2;
   }
@@ -299,13 +310,9 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   LOG_DBG("JPG", "JPEG dimensions: %dx%d (decode 1/%d -> %dx%d)", srcWidth, srcHeight, decodeDivisor, decodedSrcWidth,
           decodedSrcHeight);
 
-  int outWidth;
-  int outHeight;
-  if (targetWidth <= 0 || targetHeight <= 0) {
+  if (!sized) {
     outWidth = decodedSrcWidth;
     outHeight = decodedSrcHeight;
-  } else if (!calculateBmpOutputSize(srcWidth, srcHeight, targetWidth, targetHeight, crop, outWidth, outHeight)) {
-    return false;
   }
 
   const int scaleSrcWidth = decodedSrcWidth;
@@ -375,7 +382,7 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
 }
 
 // Core function: Convert JPEG file to 2-bit BMP (uses default target size)
-bool JpegToBmpConverter::jpegFileToBmpStream(HalFile& jpegFile, Print& bmpOut, bool crop, bool originalThresholds) {
+bool JpegToBmpConverter::jpegFileToBmpStream(ImageSource jpegFile, Print& bmpOut, bool crop, bool originalThresholds) {
   // Use runtime display dimensions (swapped for portrait cover sizing)
   const int targetWidth = display.getDisplayHeight();
   const int targetHeight = display.getDisplayWidth();
@@ -383,7 +390,7 @@ bool JpegToBmpConverter::jpegFileToBmpStream(HalFile& jpegFile, Print& bmpOut, b
 }
 
 // Convert to 1-bit BMP (black and white only, no grays) for fast home screen rendering
-bool JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(HalFile& jpegFile, Print& bmpOut, int targetMaxWidth,
+bool JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(ImageSource jpegFile, Print& bmpOut, int targetMaxWidth,
                                                          int targetMaxHeight) {
   return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetMaxWidth, targetMaxHeight, true, true);
 }

@@ -115,6 +115,11 @@ class PngToBmpTest : public ::testing::Test {
     } else {
       ASSERT_TRUE(PngToBmpConverter::pngFileToBmpStream(file, output, false));
     }
+    Output fromMemory;
+    const ImageSource memory(png.data(), png.size());
+    ASSERT_TRUE(thumbnail ? PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(memory, fromMemory, width, height)
+                          : PngToBmpConverter::pngFileToBmpStream(memory, fromMemory, false));
+    EXPECT_EQ(fromMemory.bytes, output.bytes);
     const Bytes& bmp = output.bytes;
     const uint32_t offset = 54 + 4 * (1u << depth);
     ASSERT_EQ(bmp.size(), offset + ((width * depth + 31) / 32) * 4 * height);

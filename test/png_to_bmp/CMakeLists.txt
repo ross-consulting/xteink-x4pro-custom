@@ -17,6 +17,7 @@ foreach(target IN ITEMS PngToBmpTest PngToBmpScalarTest)
     ${REPO_ROOT}/lib/PngToBmpConverter
     ${REPO_ROOT}/lib/GfxRenderer
     ${REPO_ROOT}/lib/ImageOps/include
+    ${REPO_ROOT}/lib/ImageSource
     ${REPO_ROOT}/lib/Memory
     ${REPO_ROOT}/lib/hal
     ${REPO_ROOT}/lib/miniz/src)

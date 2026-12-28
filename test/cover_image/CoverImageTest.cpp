@@ -47,22 +47,22 @@ class CoverImageTest : public ::testing::TestWithParam<const char*> {
 };
 }  // namespace
 
-bool JpegToBmpConverter::jpegFileToBmpStream(HalFile&, Print& out, bool crop, bool originalThresholds) {
+bool JpegToBmpConverter::jpegFileToBmpStream(ImageSource, Print& out, bool crop, bool originalThresholds) {
   return fakeConvert(coverRequest("jpg", crop, originalThresholds), out);
 }
-bool JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(HalFile&, Print& out, int width, int height) {
+bool JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(ImageSource, Print& out, int width, int height) {
   return fakeConvert(thumbRequest("jpg", width, height), out);
 }
-bool PngToBmpConverter::pngFileToBmpStream(HalFile&, Print& out, bool crop, bool originalThresholds) {
+bool PngToBmpConverter::pngFileToBmpStream(ImageSource, Print& out, bool crop, bool originalThresholds) {
   return fakeConvert(coverRequest("png", crop, originalThresholds), out);
 }
-bool PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(HalFile&, Print& out, int width, int height) {
+bool PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(ImageSource, Print& out, int width, int height) {
   return fakeConvert(thumbRequest("png", width, height), out);
 }
-bool GifToBmpConverter::gifFileToBmpStream(HalFile&, Print& out, bool crop, bool originalThresholds) {
+bool GifToBmpConverter::gifFileToBmpStream(ImageSource, Print& out, bool crop, bool originalThresholds) {
   return fakeConvert(coverRequest("gif", crop, originalThresholds), out);
 }
-bool GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(HalFile&, Print& out, int width, int height) {
+bool GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(ImageSource, Print& out, int width, int height) {
   return fakeConvert(thumbRequest("gif", width, height), out);
 }
 
@@ -121,4 +121,39 @@ TEST(CoverImage, CopiesBmpThroughTheTemporaryFile) {
   EXPECT_TRUE(CoverToBmpConverter::coverFileToBmpFile("/books/cover.bmp", BMP));
   EXPECT_EQ(fake::files[BMP], std::string(300, 'x'));
   EXPECT_FALSE(Storage.exists(TEMP.c_str()));
+}
+
+TEST(CoverImage, ConvertsFromMemory) {
+  fake::files.clear();
+  fake::failClose = fake::failRename = false;
+  fake::writeLimit = SIZE_MAX;
+  const std::string image(300, 'x');
+  const ImageSource source(reinterpret_cast<const uint8_t*>(image.data()), image.size());
+  ASSERT_TRUE(CoverToBmpConverter::coverToBmpFile(source, "OEBPS/cover.bmp", BMP));
+  EXPECT_EQ(fake::files[BMP], image);
+
+  converterResult = true;
+  fake::files.clear();
+  ASSERT_TRUE(CoverToBmpConverter::coverToBmpFile(source, "OEBPS/cover.jpg", BMP, 226));
+  EXPECT_EQ(request, thumbRequest("jpg", 135, 226));
+
+  fake::files.clear();
+  EXPECT_FALSE(CoverToBmpConverter::coverToBmpFile(source, "OEBPS/cover.svg", BMP));
+  EXPECT_TRUE(fake::files.empty());
+}
+
+TEST(CoverImage, MemorySourceStaysInsideItsData) {
+  const uint8_t bytes[] = {1, 2, 3, 4, 5};
+  ImageSource source(bytes, sizeof(bytes));
+  uint8_t out[8] = {};
+  EXPECT_TRUE(source.seekCur(3));
+  EXPECT_FALSE(source.seekCur(3));
+  EXPECT_FALSE(source.seekCur(SIZE_MAX));
+  EXPECT_EQ(source.read(out, sizeof(out)), 2);
+  EXPECT_EQ(out[0], 4);
+  EXPECT_EQ(source.read(out, sizeof(out)), 0);
+  EXPECT_FALSE(source.seek(6));
+  EXPECT_TRUE(source.seek(0));
+  EXPECT_EQ(source.read(out, 1), 1);
+  EXPECT_EQ(out[0], 1);
 }

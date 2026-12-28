@@ -1,5 +1,7 @@
 #pragma once
 
+#include <ImageSource.h>
+
 #include <atomic>
 #include <string>
 
@@ -11,4 +13,8 @@ class CoverToBmpConverter {
   static bool coverFileToBmpFile(const std::string& imagePath, const std::string& destBmpPath, int thumbHeight = 0,
                                  bool cropped = false, bool originalThresholds = false,
                                  const std::atomic<bool>* cancel = nullptr);
+  // The same for an image already open or in memory; the extension of imageName tells its format.
+  static bool coverToBmpFile(ImageSource image, const std::string& imageName, const std::string& destBmpPath,
+                             int thumbHeight = 0, bool cropped = false, bool originalThresholds = false,
+                             const std::atomic<bool>* cancel = nullptr);
 };

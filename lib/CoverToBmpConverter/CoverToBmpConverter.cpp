@@ -14,18 +14,24 @@ bool CoverToBmpConverter::coverFileToBmpFile(const std::string& imagePath, const
                                              const std::atomic<bool>* cancel) {
   if (!Storage.exists(imagePath.c_str())) return false;
 
-  const bool isBmp = FsHelpers::hasBmpExtension(imagePath);
-  const bool isJpg = FsHelpers::hasJpgExtension(imagePath);
-  const bool isPng = FsHelpers::hasPngExtension(imagePath);
-  const bool isGif = FsHelpers::hasGifExtension(imagePath);
+  HalFile src;
+  return Storage.openFileForRead("CVR", imagePath, src) &&
+         coverToBmpFile(src, imagePath, destBmpPath, thumbHeight, cropped, originalThresholds, cancel);
+}
+
+bool CoverToBmpConverter::coverToBmpFile(ImageSource src, const std::string& imageName, const std::string& destBmpPath,
+                                         int thumbHeight, bool cropped, bool originalThresholds,
+                                         const std::atomic<bool>* cancel) {
+  const bool isBmp = FsHelpers::hasBmpExtension(imageName);
+  const bool isJpg = FsHelpers::hasJpgExtension(imageName);
+  const bool isPng = FsHelpers::hasPngExtension(imageName);
+  const bool isGif = FsHelpers::hasGifExtension(imageName);
   if (!isBmp && !isJpg && !isPng && !isGif) return false;
 
   // Callers treat an existing destBmpPath as complete, so only a finished file may get that name.
   const std::string tempPath = destBmpPath + ".tmp";
-  HalFile src, dst;
-  if (!Storage.openFileForRead("CVR", imagePath, src) || !Storage.openFileForWrite("CVR", tempPath, dst)) {
-    return false;
-  }
+  HalFile dst;
+  if (!Storage.openFileForWrite("CVR", tempPath, dst)) return false;
 
   CancellablePrint out(dst, cancel);
   bool success = false;
@@ -63,7 +69,6 @@ bool CoverToBmpConverter::coverFileToBmpFile(const std::string& imagePath, const
     }
   }
 
-  src.close();
   success = dst.close() && success;
   success = success && Storage.rename(tempPath.c_str(), destBmpPath.c_str());
 

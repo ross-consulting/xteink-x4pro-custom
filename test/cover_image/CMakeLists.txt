@@ -10,6 +10,7 @@ target_include_directories(CoverImageTest PRIVATE
   ${REPO_ROOT}/lib/CoverToBmpConverter
   ${REPO_ROOT}/lib/FsHelpers
   ${REPO_ROOT}/lib/GifToBmpConverter
+  ${REPO_ROOT}/lib/ImageSource
   ${REPO_ROOT}/lib/JpegToBmpConverter
   ${REPO_ROOT}/lib/PngToBmpConverter
   ${REPO_ROOT}/lib/Utf8
