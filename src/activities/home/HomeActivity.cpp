@@ -165,7 +165,6 @@ void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoad
   if (!showingLoading) {
     showingLoading = true;
     popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-    GUI.fillPopupProgress(renderer, popupRect, 0);
   }
   const auto result = bookthumb::generate(book.path, height);
   if (result == bookthumb::Result::Ready) return;
@@ -180,6 +179,13 @@ bool HomeActivity::loadRecentCovers(int coverHeight) {
   bool gridChanged = false;
   bool showingLoading = false;
   Rect popupRect;
+  // Each step of the bar is a panel refresh, which can take longer than the cover itself.
+  unsigned long progressShownAt = millis();
+  const auto progressDue = [&progressShownAt] {
+    if (millis() - progressShownAt < 1500) return false;
+    progressShownAt = millis();
+    return true;
+  };
 
   int progress = 0;
   for (RecentBook& book : recentBooks) {
@@ -191,7 +197,9 @@ bool HomeActivity::loadRecentCovers(int coverHeight) {
       loadGridCover(book, thumbHeight, showingLoading, popupRect);
       gridChanged = gridChanged || showingLoading || hadPath != !book.coverBmpPath.empty();
       ++progress;
-      if (showingLoading) GUI.fillPopupProgress(renderer, popupRect, progress * 100 / recentBooks.size());
+      if (showingLoading && progressDue()) {
+        GUI.fillPopupProgress(renderer, popupRect, progress * 100 / recentBooks.size());
+      }
       continue;
     }
     if (!book.coverBmpPath.empty()) {
@@ -208,7 +216,7 @@ bool HomeActivity::loadRecentCovers(int coverHeight) {
             showingLoading = true;
             popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
           }
-          GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
+          if (progressDue()) GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
           // Without a book cache (e.g. after "Delete Book Cache") there is no cached metadata,
           // so read the cover location straight from the EPUB.
           bool success =
@@ -227,7 +235,7 @@ bool HomeActivity::loadRecentCovers(int coverHeight) {
               showingLoading = true;
               popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
             }
-            GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
+            if (progressDue()) GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
             bool success = xtc.generateThumbBmp(thumbHeight);
             if (!success) {
               RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
@@ -534,8 +542,8 @@ void HomeActivity::render(RenderLock&&) {
         requestUpdate();
       }
     }
-    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
-                                                                   : HalDisplay::FAST_REFRESH);
+    renderer.displayBufferQueued(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
+                                                                         : HalDisplay::FAST_REFRESH);
     firstRenderDone = true;
     return;
   }
@@ -595,7 +603,8 @@ void HomeActivity::render(RenderLock&&) {
                                             tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
-  renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  renderer.displayBufferQueued(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
+                                                                       : HalDisplay::FAST_REFRESH);
 
   firstRenderDone = true;
   if (!recentsLoaded && !recentsLoading) {

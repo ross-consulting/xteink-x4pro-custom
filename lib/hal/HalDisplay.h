@@ -24,6 +24,7 @@ class HalDisplay {
   // True asks text-overlay gray passes for every gray level (image pages).
   void setOverlayFullTone(bool fullTone) { einkDisplay.setOverlayFullTone(fullTone); }
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore) {
+    plainShown = false;
     return einkDisplay.displayRetainedGrayscaleOverlay(x, y, w, h, restore);
   }
 
@@ -67,6 +68,14 @@ class HalDisplay {
   // baseline before the next differential update (the tiled grayscale cleanup
   // does). Panels without deferral fall back to a blocking refresh.
   void displayBufferAsync(RefreshMode mode = RefreshMode::FAST_REFRESH);
+  // For menu screens: starts a fast refresh and returns while the panel runs it. The framebuffer may be
+  // redrawn at once; the next refresh waits for this one. Blocks like displayBuffer() on other boards and
+  // panels, with inverted output, and for the first screen after anything but a plain B/W frame.
+  void displayBufferQueued(RefreshMode mode = RefreshMode::FAST_REFRESH);
+  // A deferred refresh still has to be finished by waitRefreshComplete() or the next refresh.
+  bool refreshPending() const;
+  // The panel is still running that refresh.
+  bool refreshBusy();
   // Block until a pending deferred refresh completes (no-op when none is).
   void waitRefreshComplete();
   // True when displayBufferAsync() genuinely overlaps (panel driver defers);
@@ -141,6 +150,8 @@ class HalDisplay {
 
  private:
   EInkDisplay einkDisplay;
+  // The panel shows a plain B/W frame that the controller also holds as its baseline.
+  bool plainShown = false;
 };
 
 extern HalDisplay display;

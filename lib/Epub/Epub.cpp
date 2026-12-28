@@ -1,6 +1,7 @@
 #include "Epub.h"
 
 #include <BitmapHelpers.h>
+#include <CancellablePrint.h>
 #include <CoverToBmpConverter.h>
 #include <Fnv1a.h>
 #include <FsHelpers.h>
@@ -1015,7 +1016,8 @@ void removeCoverTemporaryFile(const std::string& path) {
   }
 }
 
-bool extractGifCover(const Epub& epub, const std::string& href, const std::string& path) {
+bool extractGifCover(const Epub& epub, const std::string& href, const std::string& path,
+                     const std::atomic<bool>* cancel) {
   HalFile file;
   bool success = false;
   const ScopedCleanup cleanup{[&]() {
@@ -1026,7 +1028,8 @@ bool extractGifCover(const Epub& epub, const std::string& href, const std::strin
     LOG_ERR("EBP", "Failed to create GIF extraction file: %s", path.c_str());
     return false;
   }
-  GifLimitedWriter limited(file, GifCommon::MAX_FILE_BYTES);
+  CancellablePrint cancellable(file, cancel);
+  GifLimitedWriter limited(cancellable, GifCommon::MAX_FILE_BYTES);
   success = epub.readItemContentsToStream(href, limited, 1024);
   const bool closed = file.close();
   success = success && closed;
@@ -1037,7 +1040,8 @@ bool extractGifCover(const Epub& epub, const std::string& href, const std::strin
 // Extracts the cover to the book cache and converts it into bmpPath.
 // A thumbHeight above 0 selects the 1-bit thumbnail; cropped and originalThresholds then do not apply.
 bool generateBmpFromCover(const Epub& epub, const std::string& href, const char* tempName, const std::string& bmpPath,
-                          const int thumbHeight, const bool cropped = false, const bool originalThresholds = false) {
+                          const int thumbHeight, const bool cropped = false, const bool originalThresholds = false,
+                          const std::atomic<bool>* cancel = nullptr) {
   // Covers and thumbnails of one book share the extracted file.
   if (!coverGenerationMutex || xSemaphoreTake(coverGenerationMutex, portMAX_DELAY) != pdTRUE) {
     LOG_ERR("EBP", "Failed to lock cover generation");
@@ -1048,12 +1052,12 @@ bool generateBmpFromCover(const Epub& epub, const std::string& href, const char*
   if (Storage.exists(bmpPath.c_str())) return true;
 
   const auto imagePath = epub.getCachePath() + tempName;
-  const bool extracted = FsHelpers::hasGifExtension(href) ? extractGifCover(epub, href, imagePath)
-                                                          : epub.extractItemToFile(href, imagePath);
+  const bool extracted = FsHelpers::hasGifExtension(href) ? extractGifCover(epub, href, imagePath, cancel)
+                                                          : epub.extractItemToFile(href, imagePath, cancel);
   if (!extracted) return false;
 
   const bool success =
-      CoverToBmpConverter::coverFileToBmpFile(imagePath, bmpPath, thumbHeight, cropped, originalThresholds);
+      CoverToBmpConverter::coverFileToBmpFile(imagePath, bmpPath, thumbHeight, cropped, originalThresholds, cancel);
   removeCoverTemporaryFile(imagePath);
   LOG_DBG("EBP", "Generated %s, success: %s", bmpPath.c_str(), success ? "yes" : "no");
   return success;
@@ -1108,13 +1112,13 @@ bool Epub::generateThumbBmp(int height) const {
   return generateThumbBmpForCover(height, bookMetadataCache->coreMetadata.coverItemHref);
 }
 
-bool Epub::generateThumbBmpFromSource(int height) {
+bool Epub::generateThumbBmpFromSource(int height, const std::atomic<bool>* cancel) {
   if (Storage.exists(getThumbBmpPath(height).c_str())) return true;
   if (Txt::isTxtOrMd(filepath)) {
     std::string companionCover = Txt::findCompanionCoverImage(filepath);
     if (companionCover.empty()) return false;
     setupCacheDir();
-    return generateThumbBmpForCover(height, companionCover);
+    return generateThumbBmpForCover(height, companionCover, cancel);
   }
   // Parser input and metadata outlive parsing but exceed the small task stack budget.
   auto metadata = makeUniqueNoThrow<BookMetadataCache::BookMetadata>();
@@ -1142,21 +1146,23 @@ bool Epub::generateThumbBmpFromSource(int height) {
     if (!marker) LOG_ERR("EBP", "Could not cache missing thumbnail");
     return false;
   }
-  return generateThumbBmpForCover(height, metadata->coverItemHref);
+  return generateThumbBmpForCover(height, metadata->coverItemHref, cancel);
 }
 
-bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHref) const {
+bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHref,
+                                    const std::atomic<bool>* cancel) const {
   if (coverImageHref.empty()) {
     LOG_DBG("EBP", "No known cover image for thumbnail");
     return false;
   }
 
   if (Txt::isTxtOrMd(filepath)) {
-    return CoverToBmpConverter::coverFileToBmpFile(coverImageHref, getThumbBmpPath(height), height);
+    return CoverToBmpConverter::coverFileToBmpFile(coverImageHref, getThumbBmpPath(height), height, false, false,
+                                                   cancel);
   }
 
   if (const char* tempName = coverTempName(coverImageHref)) {
-    return generateBmpFromCover(*this, coverImageHref, tempName, getThumbBmpPath(height), height);
+    return generateBmpFromCover(*this, coverImageHref, tempName, getThumbBmpPath(height), height, false, false, cancel);
   }
   LOG_ERR("EBP", "Cover image is not a supported format, skipping thumbnail");
 
@@ -1250,14 +1256,16 @@ bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, con
   return ZipFile(filepath).readFileToStream(path.c_str(), out, chunkSize, allowEarlyStop);
 }
 
-bool Epub::extractItemToFile(const std::string& itemHref, const std::string& destPath) const {
+bool Epub::extractItemToFile(const std::string& itemHref, const std::string& destPath,
+                             const std::atomic<bool>* cancel) const {
   HalFile out;
   if (!Storage.openFileForWrite("EBP", destPath, out)) {
     return false;
   }
   // Large images dominate lazy extraction. Match the section streamer size to
   // halve SD read/write calls while adding only 8 KB of transient ZIP buffers.
-  const bool ok = readItemContentsToStream(itemHref, out, 8192);
+  CancellablePrint sink(out, cancel);
+  const bool ok = readItemContentsToStream(itemHref, sink, 8192);
   out.flush();
   out.close();
   if (!ok) {

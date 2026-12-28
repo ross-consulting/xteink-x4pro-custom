@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <string>
 
 #include "HalStorage.h"
@@ -14,7 +15,7 @@ class Epub {
     return cacheDir + "/epub_" + path + "/thumb_" + std::to_string(h) + ".bmp";
   }
   void setupCacheDir() const {}
-  bool generateThumbBmpFromSource(const int h) {
+  bool generateThumbBmpFromSource(const int h, const std::atomic<bool>* = nullptr) {
     ++g_fakeThumb.epubGenerateCalls;
     const std::string out = getThumbBmpPath(h);
     if (g_fakeThumb.nextEpubWritesNonEmpty) g_fakeThumb.files[out] = "BMPDATA";

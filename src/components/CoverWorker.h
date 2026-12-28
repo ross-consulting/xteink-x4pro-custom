@@ -12,7 +12,10 @@
 class CoverWorker {
  public:
   CoverWorker() = default;
-  ~CoverWorker() { wait(); }
+  ~CoverWorker() {
+    cancel();
+    wait();
+  }
   CoverWorker(const CoverWorker&) = delete;
   CoverWorker& operator=(const CoverWorker&) = delete;
 
@@ -25,12 +28,15 @@ class CoverWorker {
   // Only while done(). `pattern` is set for Result::Ready.
   bookthumb::Result take(std::string& bookPath, std::string& pattern);
   void wait() const;
+  // Makes a running job end early as Failed, so that wait() is short.
+  void cancel() { cancelled.store(true); }
 
  private:
   enum class State : uint8_t { Idle, Running, Done };
   static void task(void* self);
 
   std::atomic<State> state{State::Idle};
+  std::atomic<bool> cancelled{false};
   std::string path;
   std::string pattern;
   int height = 0;

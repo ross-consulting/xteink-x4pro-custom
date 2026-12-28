@@ -7,8 +7,11 @@
 #include <Logging.h>
 #include <PngToBmpConverter.h>
 
+#include "CancellablePrint.h"
+
 bool CoverToBmpConverter::coverFileToBmpFile(const std::string& imagePath, const std::string& destBmpPath,
-                                             int thumbHeight, bool cropped, bool originalThresholds) {
+                                             int thumbHeight, bool cropped, bool originalThresholds,
+                                             const std::atomic<bool>* cancel) {
   if (!Storage.exists(imagePath.c_str())) return false;
 
   const bool isBmp = FsHelpers::hasBmpExtension(imagePath);
@@ -24,13 +27,14 @@ bool CoverToBmpConverter::coverFileToBmpFile(const std::string& imagePath, const
     return false;
   }
 
+  CancellablePrint out(dst, cancel);
   bool success = false;
   if (isBmp) {
     uint8_t buf[128];
     int n;
     success = true;
     while ((n = src.read(buf, sizeof(buf))) > 0) {
-      if (dst.write(buf, n) != static_cast<size_t>(n)) {
+      if (out.write(buf, n) != static_cast<size_t>(n)) {
         success = false;
         break;
       }
@@ -43,19 +47,19 @@ bool CoverToBmpConverter::coverFileToBmpFile(const std::string& imagePath, const
     const int targetWidth = thumbHeight * 0.6;
     const int targetHeight = thumbHeight;
     if (isJpg) {
-      success = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(src, dst, targetWidth, targetHeight);
+      success = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(src, out, targetWidth, targetHeight);
     } else if (isPng) {
-      success = PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(src, dst, targetWidth, targetHeight);
+      success = PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(src, out, targetWidth, targetHeight);
     } else if (isGif) {
-      success = GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(src, dst, targetWidth, targetHeight);
+      success = GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(src, out, targetWidth, targetHeight);
     }
   } else {
     if (isJpg) {
-      success = JpegToBmpConverter::jpegFileToBmpStream(src, dst, cropped, originalThresholds);
+      success = JpegToBmpConverter::jpegFileToBmpStream(src, out, cropped, originalThresholds);
     } else if (isPng) {
-      success = PngToBmpConverter::pngFileToBmpStream(src, dst, cropped, originalThresholds);
+      success = PngToBmpConverter::pngFileToBmpStream(src, out, cropped, originalThresholds);
     } else if (isGif) {
-      success = GifToBmpConverter::gifFileToBmpStream(src, dst, cropped, originalThresholds);
+      success = GifToBmpConverter::gifFileToBmpStream(src, out, cropped, originalThresholds);
     }
   }
 

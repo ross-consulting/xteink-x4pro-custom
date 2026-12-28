@@ -100,6 +100,12 @@ TEST_P(CoverImageTest, FailureLeavesNoOutput) {
   expectNoOutput("rename");
 }
 
+TEST_P(CoverImageTest, CancelledConversionLeavesNoOutput) {
+  const std::atomic<bool> cancel{true};
+  EXPECT_FALSE(CoverToBmpConverter::coverFileToBmpFile(source, BMP, 226, false, false, &cancel));
+  EXPECT_EQ(fake::files.size(), 1u);
+}
+
 INSTANTIATE_TEST_SUITE_P(Formats, CoverImageTest, ::testing::Values("jpg", "png", "gif"));
 
 TEST(CoverImage, CopiesBmpThroughTheTemporaryFile) {

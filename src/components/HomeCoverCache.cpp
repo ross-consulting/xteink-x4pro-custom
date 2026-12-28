@@ -147,8 +147,8 @@ bool HomeCoverCache::paintByPath(const fui::Rect rect, const std::string& path) 
     size_t victim = 0;
     uint32_t oldest = UINT32_MAX;
     for (size_t i = 0; i < lruEntryCount; ++i) {
-      // Reuse same-path slot (e.g. moved to a different column) or any free slot first.
-      if (!lruEntries[i].valid || lruEntries[i].path == path) {
+      // A cover keeps its copies for other positions, so paging back and forth stays off the card.
+      if (!lruEntries[i].valid) {
         victim = i;
         break;
       }

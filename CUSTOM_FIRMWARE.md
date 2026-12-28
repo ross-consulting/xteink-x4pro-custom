@@ -55,6 +55,11 @@ This repository is built directly on top of the following open-source projects, 
 ### 6. Speed
 - **Next chapter ready in advance:** while the last five pages of a chapter are read, the next chapter is unpacked and laid out in idle time. Any touch or key interrupts it. Chapters over 1 MB, and every chapter while the Bluetooth page turner is enabled, are laid out at the page turn as before.
 - **Wake:** no 250 ms wait for a USB log, and the sync, catalog and plugin settings load while the first page is drawn.
+- **Menus:** on readers with a UC8179 or UC8279 panel, menu screens no longer hold up input while the panel refreshes, so the next screen loads meanwhile. The refresh itself takes as long as before. The SSD1677 panel, inverted output and the first menu after a book page still wait. Settings > About shows the panel.
+- **Input:** keys and touch are read every 6 ms instead of 10 ms while the reader is in use.
+- **Home:** the cover loading bar redraws at most every 1.5 s, because each step is a panel refresh.
+- **Library:** leaving the cover view stops a cover that is still being made; search reads the index in card order; covers stay in memory for each position they were shown in.
+- **File browser:** a folder is read once instead of twice.
 - **Compiler:** drawing, fonts, layout and unpacking are built for speed (`scripts/speed_optimize_hot_code.py`); the whole firmware built that way does not fit.
 
 ## Building & Testing Locally
@@ -67,7 +72,7 @@ This regenerates i18n, runs the full GoogleTest/CTest host suite, compiles the `
 
 ## Verification Summary
 
-- **Host test suite:** `1,517 / 1,517` passed (upstream tests plus custom tests in `BookStatsFileTest`, `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, `LibraryTabMaskTest`, `ReadingDaysTest`, `BlockLineReaderTest`, `RecentBooksStoreTest`, and `XtcCoverTest`).
+- **Host test suite:** `1,535 / 1,535` passed (upstream tests plus custom tests in `BookStatsFileTest`, `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, `LibraryTabMaskTest`, `ReadingDaysTest`, `BlockLineReaderTest`, `RecentBooksStoreTest`, `XtcCoverTest`, and `HalDisplayTest`).
 - **Firmware build:** `pio run -e x4pro` succeeded (`ESP32-S3`, 16 MB flash, 8 MB PSRAM).
 - **Image validation:** `esptool --chip esp32s3 image-info` confirmed valid ESP32-S3 16 MB DIO image, valid checksum, and valid embedded validation hash (see [artifacts/image-info.txt](artifacts/image-info.txt) and [artifacts/SHA256SUMS](artifacts/SHA256SUMS)).
 - **Hardware flashing:** Back up your SD card and device flash before flashing `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`.

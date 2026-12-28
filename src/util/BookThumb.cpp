@@ -87,7 +87,8 @@ bool isReady(const std::string& pattern, const int height) {
   return statThumbFile(thumbPathFor(pattern, height)) == FileStatus::NonEmpty;
 }
 
-Result generate(const std::string& bookPath, const int height, std::string* const outPattern) {
+Result generate(const std::string& bookPath, const int height, std::string* const outPattern,
+                const std::atomic<bool>* const cancel) {
   if (bookPath.empty() || height <= 0) return Result::Failed;
 
   if (FsHelpers::hasReflowableBookExtension(bookPath)) {
@@ -108,7 +109,9 @@ Result generate(const std::string& bookPath, const int height, std::string* cons
       if (companionCover.empty()) return Result::NoCover;
       epub->setupCacheDir();
       if (initial == FileStatus::EmptyMarker) Storage.remove(thumbPath.c_str());
-      if (!CoverToBmpConverter::coverFileToBmpFile(companionCover, thumbPath, height)) return Result::Failed;
+      if (!CoverToBmpConverter::coverFileToBmpFile(companionCover, thumbPath, height, false, false, cancel)) {
+        return Result::Failed;
+      }
       if (statThumbFile(thumbPath) != FileStatus::NonEmpty) return Result::Failed;
       if (outPattern) *outPattern = epub->getThumbBmpPath();
       return Result::Ready;
@@ -121,7 +124,7 @@ Result generate(const std::string& bookPath, const int height, std::string* cons
       Storage.remove(thumbPath.c_str());
     }
 
-    const bool ok = epub->generateThumbBmpFromSource(height);
+    const bool ok = epub->generateThumbBmpFromSource(height, cancel);
     const FileStatus after = statThumbFile(thumbPath);
     if (ok && after == FileStatus::NonEmpty) {
       if (outPattern) *outPattern = epub->getThumbBmpPath();

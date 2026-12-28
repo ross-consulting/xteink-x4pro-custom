@@ -111,10 +111,13 @@ void FileBrowserActivity::loadFiles() {
   // holds the old and new string blocks live across the final realloc. The
   // count-only pass reads no names, so filtered-out entries just over-reserve
   // by a few slots.
+  // With PSRAM the large blocks land there, and the extra pass would double the time to open the folder.
+#ifndef BOARD_HAS_PSRAM
   size_t entryCount = 0;
   for (auto file = root.openNextFile(); file; file = root.openNextFile()) ++entryCount;
   root.rewindDirectory();
   files.reserve(entryCount);
+#endif
 
   for (auto file = root.openNextFile(); file; file = root.openNextFile()) {
     file.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);

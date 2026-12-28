@@ -147,6 +147,7 @@ void LibraryListActivity::onEnter() {
 }
 
 void LibraryListActivity::onExit() {
+  coverWorker.cancel();
   coverWorker.wait();
   index.close();
   if (tabVisibilityPopup.isActive()) {
@@ -842,15 +843,17 @@ bool LibraryListActivity::buildGroupStarts() {
   groupCount = 0;
   uint32_t previousInitial = 0;
   std::string previousAuthor;
-  std::string title;
   std::string author;
   previousAuthor.reserve(128);
-  title.reserve(128);
   author.reserve(128);
+  // Only this order reads the records one after another; elsewhere a block per record would be slower.
+  index.setBuffered(sortOrder == library::SortOrder::TitleAsc);
   for (int entry = 0; entry < count; entry++) {
     bool startsGroup = entry == 0;
     if (isAuthorSort(sortOrder)) {
-      rowTextFor(entry, title, author);
+      const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+      library::ClixRecord record{};
+      if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readAuthor(record, author)) author.clear();
       startsGroup = startsGroup || author != previousAuthor;
       previousAuthor = author;
     } else {
@@ -860,6 +863,7 @@ bool LibraryListActivity::buildGroupStarts() {
     }
     if (startsGroup) groupStarts[groupCount++] = static_cast<uint16_t>(entry);
   }
+  index.setBuffered(false);
   LOG_DBG("LIB", "group map: %u groups, %u bytes", static_cast<unsigned>(groupCount),
           static_cast<unsigned>(groupCapacity * sizeof(uint16_t)));
   return groupCount > 0;
@@ -908,8 +912,8 @@ void LibraryListActivity::restoreExpandedList() {
   requestUpdate();
 }
 
-// One pass over the sort order, keeping what matches. No index, no cache: at the
-// 4096-book format cap this is 4096 comparisons of at most 96 bytes. The result
+// One pass over the records in the order they lie on the card, which is read in
+// large blocks, then one over the sort order, keeping what matched. The result
 // array is allocated once with the exact upper bound and fails back to an
 // explicit message rather than letting vector growth abort the firmware.
 void LibraryListActivity::applyFilter() {
@@ -935,14 +939,24 @@ void LibraryListActivity::applyFilter() {
     return;
   }
 
-  uint16_t matchCount = 0;
+  // One bit per book.
+  auto matched = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(total + 7) / 8);
+  if (!matched) {
+    LOG_ERR("LIB", "OOM: search bitmap");
+    filterFailed = true;
+    return;
+  }
+  const auto mark = [&matched](const int ordinal) {
+    matched[ordinal / 8] |= static_cast<uint8_t>(1u << (ordinal % 8));
+  };
+
   std::string author;
-  for (int row = 0; row < total; row++) {
-    const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(row));
+  index.setBuffered(true);
+  for (int ordinal = 0; ordinal < total; ordinal++) {
     library::ClixRecord record{};
-    if (ordinal == 0xFFFF || !index.readRecord(ordinal, record)) continue;
+    if (!index.readRecord(static_cast<uint16_t>(ordinal), record)) continue;
     if (library::matchesQuery(std::string_view(record.fold, record.foldLen), needle)) {
-      matches[matchCount++] = static_cast<uint16_t>(row);
+      mark(ordinal);
       continue;
     }
     // The stored fold covers the title only, so the author has to be read and
@@ -950,7 +964,14 @@ void LibraryListActivity::applyFilter() {
     // the author usually also knows where the book is, while "emily" finding
     // Alice Hunter is the case the shelf exists to answer.
     author.clear();
-    if (index.readAuthor(record, author) && library::matchesQuery(library::fold(author), needle)) {
+    if (index.readAuthor(record, author) && library::matchesQuery(library::fold(author), needle)) mark(ordinal);
+  }
+  index.setBuffered(false);
+
+  uint16_t matchCount = 0;
+  for (int row = 0; row < total; row++) {
+    const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(row));
+    if (ordinal != 0xFFFF && (matched[ordinal / 8] >> (ordinal % 8) & 1u)) {
       matches[matchCount++] = static_cast<uint16_t>(row);
     }
   }

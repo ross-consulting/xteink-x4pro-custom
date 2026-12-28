@@ -81,7 +81,12 @@ void ActivityManager::renderTaskTrampoline(void* param) {
 
 void ActivityManager::renderTaskLoop() {
   while (true) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    // Finishing a queued refresh resends the frame, so do it once the panel is done, not at the next tap.
+    while (!ulTaskNotifyTake(pdTRUE, display.refreshPending() ? pdMS_TO_TICKS(10) : portMAX_DELAY)) {
+      if (display.refreshBusy()) continue;
+      RenderLock lock(RenderLock::Mode::Try);
+      if (lock.ownsLock()) display.waitRefreshComplete();
+    }
     // Acquire the lock before reading currentActivity to avoid a TOCTOU race
     // where the main task deletes the activity between the null-check and render().
     RenderLock lock;
@@ -101,6 +106,8 @@ void ActivityManager::renderTaskLoop() {
     waitingTaskHandle = nullptr;
     taskEXIT_CRITICAL(&activityManagerSpinlock);
     if (waiter) {
+      // The waiter blocks, restarts or hands over the card next, so the screen must be complete.
+      if (lock.ownsLock()) display.waitRefreshComplete();
       xTaskNotify(waiter, 1, eIncrement);
     }
   }
@@ -477,7 +484,7 @@ bool ActivityManager::remoteClick(const RemoteButton button) {
 
 bool ActivityManager::isForegroundHomeShown() const {
   return pendingAction == PendingAction::None && currentActivity && currentActivity->name == "Home" &&
-         paintedVisit.load(std::memory_order_acquire) == screenVisit;
+         paintedVisit.load(std::memory_order_acquire) == screenVisit && !display.refreshBusy();
 }
 
 bool ActivityManager::remoteShortcut(const bool readerMenu) {

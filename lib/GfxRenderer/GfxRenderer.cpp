@@ -2040,6 +2040,15 @@ void GfxRenderer::displayBufferAsync(HalDisplay::RefreshMode refreshMode) const 
   display.displayBufferAsync(refreshMode);
 }
 
+void GfxRenderer::displayBufferQueued(HalDisplay::RefreshMode refreshMode) const {
+  if (fadingFix) {
+    displayBuffer(refreshMode);
+    return;
+  }
+  LOG_DBG("GFX", "Time = %lu ms from clearScreen to queued refresh", millis() - start_ms);
+  display.displayBufferQueued(applyPromotedRefresh(refreshMode));
+}
+
 void GfxRenderer::waitRefreshComplete() const { display.waitRefreshComplete(); }
 
 bool GfxRenderer::supportsAsyncRefresh() const { return !fadingFix && display.supportsAsyncRefresh(); }

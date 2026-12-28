@@ -20,6 +20,7 @@ bool CoverWorker::start(const std::string& bookPath, const int thumbHeight) {
   path = bookPath;
   pattern.clear();
   height = thumbHeight;
+  cancelled.store(false);
   state.store(State::Running);
   if (xTaskCreatePinnedToCore(&CoverWorker::task, "Cover", STACK_BYTES, this, tskIDLE_PRIORITY, nullptr, CORE) !=
       pdPASS) {
@@ -32,7 +33,7 @@ bool CoverWorker::start(const std::string& bookPath, const int thumbHeight) {
 
 void CoverWorker::task(void* self) {
   auto* worker = static_cast<CoverWorker*>(self);
-  worker->result = bookthumb::generate(worker->path, worker->height, &worker->pattern);
+  worker->result = bookthumb::generate(worker->path, worker->height, &worker->pattern, &worker->cancelled);
   // The owner may delete the worker from here on.
   worker->state.store(State::Done);
   vTaskDelete(nullptr);

@@ -175,6 +175,9 @@ static unsigned long lastInputTime = 0;
 // The EEGO A4 does this on every screen, as its stock firmware does: its panel
 // fuzzes and shows earlier screens when left powered. Its driver times the
 // power-off itself, 500 ms after the last refresh, whatever the input does.
+// Pause between input polls while in use. A key counts after two polls more than 5 ms apart.
+constexpr uint32_t ACTIVE_POLL_MS = 6;
+
 static void idleDisplayWhileAwake() {
   if (!BoardConfig::isEegoA4() && (!activityManager.preventAutoSleep() || millis() - lastInputTime < 30000)) return;
   RenderLock lock(RenderLock::Mode::Try);
@@ -1030,7 +1033,11 @@ void setup() {
     APP_STATE.saveToFile();
     activityManager.goToReader(path, allowFastInitialReaderRefresh);
     activityManager.startRequestedUpdate();
+    // Drawing shares this core, so it goes first; the loading fills the waits.
+    const UBaseType_t priority = uxTaskPriorityGet(nullptr);
+    vTaskPrioritySet(nullptr, tskIDLE_PRIORITY);
     loadServiceStores();
+    vTaskPrioritySet(nullptr, priority);
   }
 
   if (resume == BootResume::Silent) {
@@ -1406,7 +1413,7 @@ void loop() {
     RenderLock lock(RenderLock::Mode::Try);
     if (!lock.ownsLock()) {
       // Let rendering advance without treating lock contention as idle.
-      delay(10);
+      delay(ACTIVE_POLL_MS);
       return;
     }
     skipLoopDelay = activityManager.skipLoopDelay();
@@ -1433,7 +1440,7 @@ void loop() {
       }
     } else {
       // Short delay to prevent tight loop while still being responsive
-      delay(10);
+      delay(ACTIVE_POLL_MS);
     }
   }
 }

@@ -1027,7 +1027,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 
   GUI.drawSideButtonHints(renderer, ">", "<");
 
-  renderer.displayBuffer();
+  renderer.displayBufferQueued();
 }
 
 void KeyboardEntryActivity::onComplete(std::string text) {

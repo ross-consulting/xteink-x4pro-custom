@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -36,6 +37,8 @@ bool isReady(const std::string& pattern, int height);
 // Generates and caches the thumbnail on demand for an unopened or opened book.
 // Legacy 0-byte markers (without a current-version .ncv2 sentinel) are deleted and retried once.
 // If outPattern is non-null and Result::Ready is returned, writes the authoritative pattern used.
-Result generate(const std::string& bookPath, int height, std::string* outPattern = nullptr);
+// Setting `cancel` meanwhile ends an EPUB or text cover early with Result::Failed; nothing is cached for it.
+Result generate(const std::string& bookPath, int height, std::string* outPattern = nullptr,
+                const std::atomic<bool>* cancel = nullptr);
 
 }  // namespace bookthumb
