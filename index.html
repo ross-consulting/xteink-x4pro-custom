@@ -80,15 +80,15 @@ section{padding-block:4.5rem}}
 <a class="skip" href="#main">Skip to content</a>
 <div class="wrap">
 <header><nav aria-label="Page sections"><ul>
-<li><a href="#features">Features</a></li><li><a href="#speed">Speed</a></li><li><a href="#install">Build and install</a></li><li><a href="#credits">Credits and licence</a></li><li><a href="https://github.com/ross-consulting/xteink-x4pro-custom/tree/release-5-hardening">Source</a></li>
+<li><a href="#features">Features</a></li><li><a href="#speed">Speed</a></li><li><a href="#install">Install</a></li><li><a href="#credits">Credits and licence</a></li><li><a href="https://github.com/ross-consulting/xteink-x4pro-custom/tree/release-5-hardening">Source</a></li>
 </ul></nav></header>
 <main id="main">
 <div class="hero">
 <div>
 <h1>XTEink X4&nbsp;Pro Custom Firmware</h1>
 <p class="lead">An unofficial community fork of <a href="https://github.com/crosspoint-reader/crosspoint-reader">CrossPoint Reader</a> for the X4 Pro. It adds reading stats, a reading calendar, series in the Library and a cover view.</p>
-<div class="go"><a href="https://github.com/ross-consulting/xteink-x4pro-custom/tree/release-5-hardening">View the source</a><a href="https://github.com/ross-consulting/xteink-x4pro-custom/blob/release-5-hardening/CUSTOM_FIRMWARE.md">Read the feature details</a></div>
-<p class="note">For the XTEink X4 Pro only (ESP32-S3, 16 MB flash, 8 MB PSRAM). Release 5 has to be built from source.</p>
+<div class="go"><a href="https://github.com/ross-consulting/xteink-x4pro-custom/releases/tag/x4pro-release-5">Download Release 5</a><a href="https://github.com/ross-consulting/xteink-x4pro-custom/blob/release-5-hardening/CUSTOM_FIRMWARE.md">Read the feature details</a></div>
+<p class="note">For the XTEink X4 Pro only (ESP32-S3, 16 MB flash, 8 MB PSRAM). Back up your device before installing.</p>
 </div>
 <figure><img src="img/home.png" width="480" height="800" alt="Home screen with the current book at the top and a menu below: Browse Files, Library, Plugins, Reading Stats, File Transfer and Settings."><figcaption>Home, with the Reading Stats button. Screenshot from an X4&nbsp;Pro.</figcaption></figure>
 </div>
@@ -166,8 +166,8 @@ section{padding-block:4.5rem}}
 </section>
 
 <section id="install">
-<h2>Build and install</h2>
-<p>There is no ready-made Release 5 download. The <code>.bin</code> file in the repository's <code>artifacts</code> folder is an older build, so build from source instead.</p>
+<h2>Install</h2>
+<p>Get <code>XTEink-X4-Pro-Release-5.bin</code> from the <a href="https://github.com/ross-consulting/xteink-x4pro-custom/releases/tag/x4pro-release-5">Release 5 page</a>. The <code>.bin</code> file in the repository's <code>artifacts</code> folder is an older build.</p>
 <div class="warn" role="note" aria-label="Warning">
 <p>Before you flash anything, back up your SD card and the full device flash.</p>
 <ul class="plain">
@@ -176,15 +176,19 @@ section{padding-block:4.5rem}}
 <li>Without a full flash backup, you may have no way back to what is on the device now.</li>
 </ul>
 </div>
-<h3>Build it</h3>
+<h3>From the SD card</h3>
+<p>Use this if your X4&nbsp;Pro already runs CrossPoint. Copy the file to the SD card, then choose <strong>Settings &gt; General &gt; SD Card Firmware Update</strong>. The reader checks the file before installing it. This method was not tested with this release.</p>
+<h3>Over USB</h3>
+<p>The file is the app only, so write it to the app partition and nothing else. This page gives no addresses on purpose: partition layouts differ between devices, and a command that suits one reader can be wrong for another. Read your own device's layout first.</p>
+<h3>Good to know</h3>
+<p><strong>Check for updates</strong> on the reader installs official CrossPoint releases, which replace this firmware.</p>
+<h3>Build it yourself</h3>
 <p>You need Git, Python 3 and <a href="https://platformio.org/">PlatformIO</a>.</p>
 <pre tabindex="0" role="region" aria-label="Build commands"><code>git clone --recursive https://github.com/ross-consulting/xteink-x4pro-custom.git
 cd xteink-x4pro-custom
 git checkout release-5-hardening
 git submodule update --init --recursive
 pio run -e x4pro</code></pre>
-<h3>Install it</h3>
-<p>This page gives no flash commands or addresses on purpose. Partition layouts differ between devices, so a command that suits one reader can be wrong for another. Check your own device's layout, and read the <a href="https://github.com/ross-consulting/xteink-x4pro-custom/blob/release-5-hardening/CUSTOM_FIRMWARE.md">firmware document</a> first.</p>
 </section>
 
 <section id="credits">
