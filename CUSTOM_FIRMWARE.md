@@ -63,6 +63,16 @@ This repository is built directly on top of the following open-source projects, 
 - **File browser:** a folder is read once instead of twice.
 - **Compiler:** drawing, fonts, layout and unpacking are built for speed (`scripts/speed_optimize_hot_code.py`); the whole firmware built that way does not fit.
 
+## Download & Install
+
+Download `XTEink-X4-Pro-Release-5.bin` from the [Release 5 page](https://github.com/ross-consulting/xteink-x4pro-custom/releases/tag/x4pro-release-5). It is for the X4 Pro only. The file in `artifacts/` is the previous build.
+
+1. Back up the SD card and the full device flash.
+2. If the reader already runs CrossPoint, copy the file to the SD card and choose `Settings > General > SD Card Firmware Update`. The reader checks the file and installs it next to the running firmware.
+3. Over USB, write the file to the app partition only. Partition layouts differ between devices, so read yours first.
+
+`Check for updates` installs official CrossPoint releases, which replace this firmware.
+
 ## Building & Testing Locally
 
 Run from PowerShell on Windows (requires Python 3, WSL with `cmake`, `ninja`, `g++`, `pio`, and `esptool`):
@@ -75,5 +85,5 @@ This regenerates i18n, runs the full GoogleTest/CTest host suite, compiles the `
 
 - **Host test suite:** `1,538 / 1,538` passed (upstream tests plus custom tests in `BookStatsFileTest`, `BookStatsStoreTest`, `ReaderSessionTest`, `SeriesCatalogTest`, `LibraryBuilderTest`, `LibraryIndexFileTest`, `ContentOpfParserTest`, `BookThumbTest`, `LibraryTabMaskTest`, `ReadingDaysTest`, `BlockLineReaderTest`, `RecentBooksStoreTest`, `XtcCoverTest`, and `HalDisplayTest`).
 - **Firmware build:** `pio run -e x4pro` succeeded (`ESP32-S3`, 16 MB flash, 8 MB PSRAM).
-- **Image validation:** `esptool --chip esp32s3 image-info` confirmed valid ESP32-S3 16 MB DIO image, valid checksum, and valid embedded validation hash (see [artifacts/image-info.txt](artifacts/image-info.txt) and [artifacts/SHA256SUMS](artifacts/SHA256SUMS)).
-- **Hardware flashing:** Back up your SD card and device flash before flashing `artifacts/XTEink-X4-Pro-FreeInk-Custom.bin`.
+- **Image validation:** `esptool --chip esp32s3 image-info` confirmed valid ESP32-S3 16 MB DIO image, valid checksum, and valid embedded validation hash (previous build: [artifacts/image-info.txt](artifacts/image-info.txt) and [artifacts/SHA256SUMS](artifacts/SHA256SUMS)).
+- **On a device:** Release 5 was flashed over USB and timed on one X4 Pro. The SD card update was not tested with this release.
